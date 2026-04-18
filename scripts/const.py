@@ -5,12 +5,10 @@ ELECTRIC_USAGE_URL = "https://95598.cn/osgweb/electricityCharge"
 BALANCE_URL = "https://95598.cn/osgweb/userAcc"
 
 
-# Home Assistant
-SUPERVISOR_URL = "http://supervisor/core"
-API_PATH = "/api/states/" # https://developers.home-assistant.io/docs/api/rest/
-
+# Sensor naming
 BALANCE_SENSOR_NAME = "sensor.electricity_charge_balance"
 DAILY_USAGE_SENSOR_NAME = "sensor.last_electricity_usage"
+DAILY_CHARGE_SENSOR_NAME = "sensor.last_electricity_charge"
 YEARLY_USAGE_SENSOR_NAME = "sensor.yearly_electricity_usage"
 YEARLY_CHARGE_SENSOR_NAME = "sensor.yearly_electricity_charge"
 MONTH_USAGE_SENSOR_NAME = "sensor.month_electricity_usage"

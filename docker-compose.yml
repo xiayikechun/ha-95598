@@ -6,9 +6,6 @@ services:
       context: .
       dockerfile: Dockerfile-for-github-action
     image: sgcc
-    # image: arcw/sgcc_electricity:latest
-    # image: registry.cn-hangzhou.aliyuncs.com/arcw/sgcc_electricity:latest # for use docker.io: arcw/sgcc_electricity:latest
-    # image: sgcc_electricity_test
 
     container_name: sgcc
     network_mode: host

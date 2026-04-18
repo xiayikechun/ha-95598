@@ -9,6 +9,7 @@ ENV TZ=Asia/Shanghai
 
 ARG TARGETARCH
 ARG VERSION
+ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ENV VERSION=${VERSION}
 ENV PYTHON_IN_DOCKER='PYTHON_IN_DOCKER'
 
@@ -16,8 +17,16 @@ ENV PYTHON_IN_DOCKER='PYTHON_IN_DOCKER'
 # the whole repository is mounted by docker-compose for fast iteration, so we only install runtime dependencies here.
 WORKDIR /workspace/scripts
 
-RUN apt-get --allow-releaseinfo-change update \
-    && apt-get install -y --no-install-recommends jq chromium chromium-driver fonts-noto-cjk tzdata \
+RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
+        sed -i "s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+    && if [ -f /etc/apt/sources.list ]; then \
+        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list && \
+        sed -i "s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list; \
+    fi \
+    && apt-get --allow-releaseinfo-change update \
+    && apt-get install -y --no-install-recommends chromium chromium-driver fonts-noto-cjk tzdata \
     && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
     && echo $TZ > /etc/timezone \
     && dpkg-reconfigure --frontend noninteractive tzdata \

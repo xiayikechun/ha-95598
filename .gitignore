@@ -53,9 +53,4 @@ Thumbs.db
 scripts/debug_fetch.py
 
 # Runtime data
-data/errors/
-data/pages/
-data/homeassistant.db
-data/homeassistant.legacy.db
-data/login_qr_code.png
-data/sgcc_cache.json
+data/*

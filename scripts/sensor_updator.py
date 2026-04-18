@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import requests
+import paho.mqtt.client as mqtt
 from const import *
 
 
@@ -16,16 +16,23 @@ class SensorUpdator:
 
     TOU_SENSOR_CONFIG = {
         "valley_usage": (VALLEY_USAGE_SENSOR_NAME, "mdi:weather-night"),
-        "flat_usage": (FLAT_USAGE_SENSOR_NAME, "mdi:chart-bell-curve"),
-        "peak_usage": (PEAK_USAGE_SENSOR_NAME, "mdi:weather-sunset-up"),
-        "tip_usage": (TIP_USAGE_SENSOR_NAME, "mdi:flash"),
+        "flat_usage": (FLAT_USAGE_SENSOR_NAME, "mdi:weather-sunset-up"),
+        "peak_usage": (PEAK_USAGE_SENSOR_NAME, "mdi:chart-bell-curve"),
+        "tip_usage": (TIP_USAGE_SENSOR_NAME, "mdi:chart-bell-curve-cumulative"),
     }
 
     def __init__(self):
-        HASS_URL = os.getenv("HASS_URL")
-        HASS_TOKEN = os.getenv("HASS_TOKEN")
-        self.base_url = (HASS_URL or "").rstrip("/")
-        self.token = HASS_TOKEN or ""
+        self.mqtt_host = os.getenv("MQTT_HOST", "").strip()
+        self.mqtt_port = int(os.getenv("MQTT_PORT", 1883))
+        self.mqtt_username = os.getenv("MQTT_USERNAME", "").strip()
+        self.mqtt_password = os.getenv("MQTT_PASSWORD", "").strip()
+        self.mqtt_client_id = os.getenv("MQTT_CLIENT_ID", "sgcc_electricity")
+        self.discovery_prefix = os.getenv("MQTT_DISCOVERY_PREFIX", "homeassistant").strip("/") or "homeassistant"
+        self.state_prefix = os.getenv("MQTT_STATE_PREFIX", "sgcc_electricity").strip("/") or "sgcc_electricity"
+        self.mqtt_qos = int(os.getenv("MQTT_QOS", 1))
+        self.mqtt_retain = os.getenv("MQTT_RETAIN", "true").lower() == "true"
+        self._mqtt_client = None
+        self._mqtt_connected = False
         self._init_balance_notify()
 
     def _init_balance_notify(self):
@@ -35,6 +42,91 @@ class SensorUpdator:
             self.balance_notify = TelegramBalanceNotify()
         else:
             self.balance_notify = None
+
+    def _device_payload(self, user_id: str):
+        return {
+            "identifiers": [f"sgcc_{user_id}"],
+            "name": f"SGCC {user_id[-4:]}",
+            "manufacturer": "State Grid Scraper",
+            "model": "sgcc_electricity_new",
+        }
+
+    def _mqtt_enabled(self) -> bool:
+        return bool(self.mqtt_host)
+
+    def _ensure_mqtt_client(self):
+        if not self._mqtt_enabled():
+            logging.info("MQTT_HOST is missing, skip MQTT publishing.")
+            return None
+
+        if self._mqtt_client is None:
+            client = mqtt.Client(client_id=self.mqtt_client_id)
+            if self.mqtt_username:
+                client.username_pw_set(self.mqtt_username, self.mqtt_password or None)
+            client.connect(self.mqtt_host, self.mqtt_port, keepalive=60)
+            client.loop_start()
+            self._mqtt_client = client
+            self._mqtt_connected = True
+            logging.info("Connected to MQTT broker %s:%s", self.mqtt_host, self.mqtt_port)
+
+        return self._mqtt_client
+
+    def _publish_mqtt(self, topic: str, payload, retain: bool = None):
+        client = self._ensure_mqtt_client()
+        if client is None:
+            return
+        if retain is None:
+            retain = self.mqtt_retain
+        if not isinstance(payload, str):
+            payload = json.dumps(payload, ensure_ascii=False)
+        message = client.publish(topic, payload=payload, qos=self.mqtt_qos, retain=retain)
+        message.wait_for_publish()
+
+    def _sensor_object_id(self, sensor_name: str) -> str:
+        return sensor_name.replace(".", "_")
+
+    def _state_topic(self, sensor_name: str) -> str:
+        return f"{self.state_prefix}/{self._sensor_object_id(sensor_name)}/state"
+
+    def _discovery_topic(self, sensor_name: str) -> str:
+        return f"{self.discovery_prefix}/sensor/{self._sensor_object_id(sensor_name)}/config"
+
+    def _publish_discovery(self, sensor_name: str, user_id: str, device_class: str, unit: str, icon: str, state_class: str):
+        payload = {
+            "name": sensor_name,
+            "unique_id": sensor_name,
+            "state_topic": self._state_topic(sensor_name),
+            "json_attributes_topic": self._state_topic(sensor_name),
+            "value_template": "{{ value_json.state }}",
+            "device": self._device_payload(user_id),
+            "icon": icon,
+            "state_class": state_class,
+        }
+        if unit:
+            payload["unit_of_measurement"] = unit
+        if device_class:
+            payload["device_class"] = device_class
+        self._publish_mqtt(self._discovery_topic(sensor_name), payload, retain=True)
+
+    def _publish_sensor_state(
+        self,
+        sensor_name: str,
+        user_id: str,
+        state,
+        *,
+        unit: str,
+        icon: str,
+        device_class: str,
+        state_class: str,
+        extra_attributes: dict | None = None,
+    ):
+        if state is None:
+            return
+        self._publish_discovery(sensor_name, user_id, device_class, unit, icon, state_class)
+        payload = {"state": state}
+        if extra_attributes:
+            payload.update(extra_attributes)
+        self._publish_mqtt(self._state_topic(sensor_name), payload)
 
 
     def update_one_userid(
@@ -73,18 +165,20 @@ class SensorUpdator:
         if balance is not None:
             if notify and self.balance_notify is not None:
                 self.balance_notify(user_id, balance)
-            self.update_balance(postfix, balance)
+            self.update_balance(user_id, postfix, balance)
         if last_daily_usage is not None:
-            self.update_last_daily_usage(postfix, last_daily_date, last_daily_usage)
+            self.update_last_daily_usage(user_id, postfix, last_daily_date, last_daily_usage)
+        if last_daily_charge is not None:
+            self.update_last_daily_charge(user_id, postfix, last_daily_date, last_daily_charge)
         if yearly_usage is not None:
-            self.update_yearly_data(postfix, yearly_usage, usage=True)
+            self.update_yearly_data(user_id, postfix, yearly_usage, usage=True)
         if yearly_charge is not None:
-            self.update_yearly_data(postfix, yearly_charge)
+            self.update_yearly_data(user_id, postfix, yearly_charge)
         if month_usage is not None:
-            self.update_month_data(postfix, month_usage, usage=True)
+            self.update_month_data(user_id, postfix, month_usage, usage=True)
         if month_charge is not None:
-            self.update_month_data(postfix, month_charge)
-        self.update_tou_data(postfix, last_daily_date, valley_usage, flat_usage, peak_usage, tip_usage)
+            self.update_month_data(user_id, postfix, month_charge)
+        self.update_tou_data(user_id, postfix, last_daily_date, valley_usage, flat_usage, peak_usage, tip_usage)
 
         logging.info(f"User {user_id} state-refresh task run successfully!")
 
@@ -273,7 +367,10 @@ class SensorUpdator:
         try:
             for user_id, values in data.items():
                 logging.info("Republishing cached data for user %s", user_id)
-                user_data = values.get("data", values) if isinstance(values, dict) else {}
+                if not isinstance(values, dict):
+                    logging.warning("Skip invalid cache entry for user %s: %r", user_id, values)
+                    continue
+                user_data = values.get("data", {})
                 clean_values = {k: v for k, v in user_data.items() if k != 'timestamp'}
                 if not clean_values:
                     continue
@@ -283,58 +380,8 @@ class SensorUpdator:
             logging.error(f"Failed to republish data: {e}")
             return False
 
-    def get_sensor_state(self, sensor_name):
-        if not self.base_url or not self.token:
-            return None
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + self.token,
-        }
-        url = self.base_url + API_PATH + sensor_name
-        try:
-            response = requests.get(url, headers=headers, timeout=10)
-            if response.status_code == 200:
-                return response.json()
-            return None
-        except Exception as e:
-            logging.warning(f"Failed to get sensor state for {sensor_name}: {e}")
-            return None
-
-    def should_update(self, sensor_name, new_state, check_attributes=None):
-        current_state_obj = self.get_sensor_state(sensor_name)
-        if not current_state_obj:
-            return True
-
-        # Check state
-        try:
-            current_state = current_state_obj.get('state')
-            if current_state in ['unknown', 'unavailable', None]:
-                return True
-
-            curr_val = float(current_state)
-            new_val = float(new_state)
-            if abs(curr_val - new_val) > 0.001:
-                return True
-        except (ValueError, TypeError):
-            # If we can't compare as floats, assume they are different
-            return True
-
-        # Check attributes if requested
-        if check_attributes:
-            curr_attrs = current_state_obj.get('attributes', {})
-            for k, v in check_attributes.items():
-                # Convert both to string for comparison to avoid type mismatches
-                if str(curr_attrs.get(k)) != str(v):
-                    return True
-
-        return False
-
-    def update_last_daily_usage(self, postfix: str, last_daily_date: str, sensorState: float):
+    def update_last_daily_usage(self, user_id: str, postfix: str, last_daily_date: str, sensorState: float):
         sensorName = DAILY_USAGE_SENSOR_NAME + postfix
-
-        if not self.should_update(sensorName, sensorState, {"last_reset": last_daily_date}):
-             logging.info(f"Skipping update for {sensorName}, state matches. last_reset: {last_daily_date}")
-             return
 
         try:
             dt = datetime.strptime(last_daily_date, "%Y-%m-%d").date()
@@ -351,24 +398,40 @@ class SensorUpdator:
         except Exception:
             last_daily_date_fmt = last_daily_date
 
-        request_body = {
-            "state": sensorState,
-            "unique_id": sensorName,
-            "attributes": {
+        self._publish_sensor_state(
+            sensorName,
+            user_id,
+            sensorState,
+            unit="kWh",
+            icon="mdi:lightning-bolt",
+            device_class="energy",
+            state_class="measurement",
+            extra_attributes={
                 "last_reset": datetime.strptime(last_daily_date, "%Y-%m-%d").strftime("%Y-%m-%dT00:00:00+00:00"),
                 "last_daily_date_fmt": last_daily_date_fmt,
-                "unit_of_measurement": "kWh",
-                "icon": "mdi:lightning-bolt",
-                "device_class": "energy",
-                "state_class": "measurement",
             },
-        }
-
-        self.send_url(sensorName, request_body)
+        )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} kWh, last_daily_date{last_daily_date}")
+
+    def update_last_daily_charge(self, user_id: str, postfix: str, last_daily_date: str, sensorState: float):
+        sensorName = DAILY_CHARGE_SENSOR_NAME + postfix
+        self._publish_sensor_state(
+            sensorName,
+            user_id,
+            sensorState,
+            unit="CNY",
+            icon="mdi:cash",
+            device_class="monetary",
+            state_class="measurement",
+            extra_attributes={
+                "last_reset": datetime.strptime(last_daily_date, "%Y-%m-%d").strftime("%Y-%m-%dT00:00:00+00:00"),
+            },
+        )
+        logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} CNY, last_daily_date{last_daily_date}")
 
     def update_tou_data(
         self,
+        user_id: str,
         postfix: str,
         last_daily_date: str,
         valley_usage: float,
@@ -389,54 +452,40 @@ class SensorUpdator:
             if value is None:
                 continue
             sensor_prefix, icon = self.TOU_SENSOR_CONFIG[key]
-            self._update_daily_segment_usage(sensor_prefix + postfix, icon, last_daily_date, value)
+            self._update_daily_segment_usage(user_id, sensor_prefix + postfix, icon, last_daily_date, value)
 
-    def _update_daily_segment_usage(self, sensorName: str, icon: str, last_daily_date: str, sensorState: float):
-        if not self.should_update(sensorName, sensorState, {"last_reset": last_daily_date}):
-             logging.info(f"Skipping update for {sensorName}, state matches. last_reset: {last_daily_date}")
-             return
-
-        request_body = {
-            "state": sensorState,
-            "unique_id": sensorName,
-            "attributes": {
+    def _update_daily_segment_usage(self, user_id: str, sensorName: str, icon: str, last_daily_date: str, sensorState: float):
+        self._publish_sensor_state(
+            sensorName,
+            user_id,
+            sensorState,
+            unit="kWh",
+            icon=icon,
+            device_class="energy",
+            state_class="measurement",
+            extra_attributes={
                 "last_reset": datetime.strptime(last_daily_date, "%Y-%m-%d").strftime("%Y-%m-%dT00:00:00+00:00"),
-                "unit_of_measurement": "kWh",
-                "icon": icon,
-                "device_class": "energy",
-                "state_class": "measurement",
             },
-        }
-
-        self.send_url(sensorName, request_body)
+        )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} kWh")
 
-    def update_balance(self, postfix: str, sensorState: float):
+    def update_balance(self, user_id: str, postfix: str, sensorState: float):
         sensorName = BALANCE_SENSOR_NAME + postfix
 
-        # Balance updates normally have a volatile last_reset (current time),
-        # but if the balance itself hasn't changed, we can skip updating.
-        if not self.should_update(sensorName, sensorState):
-             logging.info(f"Skipping update for {sensorName}, state matches.")
-             return
-
         last_reset = datetime.now().strftime("%Y-%m-%d, %H:%M:%S")
-        request_body = {
-            "state": sensorState,
-            "unique_id": sensorName,
-            "attributes": {
-                "last_reset": last_reset,
-                "unit_of_measurement": "CNY",
-                "icon": "mdi:cash",
-                "device_class": "monetary",
-                "state_class": "total",
-            },
-        }
-
-        self.send_url(sensorName, request_body)
+        self._publish_sensor_state(
+            sensorName,
+            user_id,
+            sensorState,
+            unit="CNY",
+            icon="mdi:cash-100",
+            device_class="monetary",
+            state_class="total",
+            extra_attributes={"last_reset": last_reset},
+        )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} CNY")
 
-    def update_month_data(self, postfix: str, sensorState: float, usage=False):
+    def update_month_data(self, user_id: str, postfix: str, sensorState: float, usage=False):
         sensorName = (
             MONTH_USAGE_SENSOR_NAME + postfix
             if usage
@@ -446,27 +495,19 @@ class SensorUpdator:
         first_day_of_current_month = current_date.replace(day=1)
         last_day_of_previous_month = first_day_of_current_month - timedelta(days=1)
         last_reset = last_day_of_previous_month.strftime("%Y-%m")
-
-        if not self.should_update(sensorName, sensorState, {"last_reset": last_reset}):
-             logging.info(f"Skipping update for {sensorName}, state matches.")
-             return
-
-        request_body = {
-            "state": sensorState,
-            "unique_id": sensorName,
-            "attributes": {
-                "last_reset": last_reset,
-                "unit_of_measurement": "kWh" if usage else "CNY",
-                "icon": "mdi:lightning-bolt" if usage else "mdi:cash",
-                "device_class": "energy" if usage else "monetary",
-                "state_class": "measurement",
-            },
-        }
-
-        self.send_url(sensorName, request_body)
+        self._publish_sensor_state(
+            sensorName,
+            user_id,
+            sensorState,
+            unit="kWh" if usage else "CNY",
+            icon="mdi:lightning-bolt" if usage else "mdi:cash",
+            device_class="energy" if usage else "monetary",
+            state_class="measurement",
+            extra_attributes={"last_reset": last_reset},
+        )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} {'kWh' if usage else 'CNY'}")
 
-    def update_yearly_data(self, postfix: str, sensorState: float, usage=False):
+    def update_yearly_data(self, user_id: str, postfix: str, sensorState: float, usage=False):
         sensorName = (
             YEARLY_USAGE_SENSOR_NAME + postfix
             if usage
@@ -477,38 +518,14 @@ class SensorUpdator:
             last_reset = datetime.now().replace(year=last_year).strftime("%Y")
         else:
             last_reset = datetime.now().strftime("%Y")
-
-        if not self.should_update(sensorName, sensorState, {"last_reset": last_reset}):
-             logging.info(f"Skipping update for {sensorName}, state matches.")
-             return
-
-        request_body = {
-            "state": sensorState,
-            "unique_id": sensorName,
-            "attributes": {
-                "last_reset": last_reset,
-                "unit_of_measurement": "kWh" if usage else "CNY",
-                "icon": "mdi:lightning-bolt" if usage else "mdi:cash",
-                "device_class": "energy" if usage else "monetary",
-                "state_class": "total_increasing",
-            },
-        }
-        self.send_url(sensorName, request_body)
+        self._publish_sensor_state(
+            sensorName,
+            user_id,
+            sensorState,
+            unit="kWh" if usage else "CNY",
+            icon="mdi:lightning-bolt" if usage else "mdi:cash",
+            device_class="energy" if usage else "monetary",
+            state_class="total_increasing",
+            extra_attributes={"last_reset": last_reset},
+        )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} {'kWh' if usage else 'CNY'}")
-
-    def send_url(self, sensorName, request_body):
-        if not self.base_url or not self.token:
-            logging.info("HASS_URL or HASS_TOKEN is missing, skip publishing sensor %s", sensorName)
-            return
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + self.token,
-        }
-        url = self.base_url + API_PATH + sensorName  # /api/states/<entity_id>
-        try:
-            response = requests.post(url, verify=False, json=request_body, headers=headers)
-            logging.debug(
-                f"Homeassistant REST API invoke, POST on {url}. request_body： {request_body} response[{response.status_code}]: {response.content}"
-            )
-        except Exception as e:
-            logging.error(f"Homeassistant REST API invoke failed, reason is {e}.")

@@ -28,7 +28,6 @@ def main():
         PHONE_NUMBER = os.getenv("PHONE_NUMBER")
         logging.info(f"read env PHONE_NUMBER : {PHONE_NUMBER}")
         PASSWORD = os.getenv("PASSWORD")
-        HASS_URL = os.getenv("HASS_URL")
         JOB_START_TIME = os.getenv("JOB_START_TIME","07:00" )
         JOB_TIMES = int(os.getenv("JOB_TIMES",2 ))
         LOG_LEVEL = os.getenv("LOG_LEVEL","INFO")
