@@ -1,8 +1,10 @@
 # import cv2
-from PIL import ImageDraw,Image,ImageOps
+import os
+from pathlib import Path
+
 import numpy as np
 import onnxruntime
-import os
+from PIL import ImageDraw,Image,ImageOps
 
 anchors = [[(116,90),(156,198),(373,326)],[(30,61),(62,45),(59,119)],[(10,13),(16,30),(33,23)]]
 anchors_yolo_tiny = [[(81, 82), (135, 169), (344, 319)], [(10, 14), (23, 27), (37, 58)]]
@@ -14,13 +16,16 @@ class ONNX:
     def __init__(self,onnx_file_name="captcha.onnx"):
         options = onnxruntime.SessionOptions()
         thread_limit = os.getenv("OP_NUM_THREADS")
+        model_path = Path(onnx_file_name)
+        if not model_path.is_absolute():
+            model_path = Path(__file__).resolve().parent / model_path
 
         if thread_limit and thread_limit.isdigit():
             limit = int(thread_limit)
             options.intra_op_num_threads = limit
             options.inter_op_num_threads = limit
 
-        self.onnx_session = onnxruntime.InferenceSession(onnx_file_name, sess_options=options)
+        self.onnx_session = onnxruntime.InferenceSession(str(model_path), sess_options=options)
 
     # sigmoid函数
     def sigmoid(self,x):

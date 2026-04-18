@@ -1,0 +1,88 @@
+{
+  "versions": [
+    {
+      "version": "sichuan_2025",
+      "validfrom": "2025-01-01",
+      "validuntil": "2026-12-31",
+      "season_rules": [
+        {
+          "name": "normal_dry",
+          "months": [1, 2, 3, 4, 5, 11, 12],
+          "periods": {
+            "peak": ["07:00-23:00"],
+            "flat": ["07:00-23:00"],
+            "valley": ["23:00-24:00", "00:00-07:00"]
+          },
+          "tiers": [
+            {
+              "up_to": 180,
+              "rates": {
+                "valley": 0.2535,
+                "flat": 0.5224,
+                "peak": 0.5224,
+                "tip": 0.5224
+              }
+            },
+            {
+              "up_to": 280,
+              "rates": {
+                "valley": 0.3535,
+                "flat": 0.6224,
+                "peak": 0.6224,
+                "tip": 0.6224
+              }
+            },
+            {
+              "up_to": null,
+              "rates": {
+                "valley": 0.5535,
+                "flat": 0.8224,
+                "peak": 0.8224,
+                "tip": 0.8224
+              }
+            }
+          ]
+        },
+        {
+          "name": "high_water",
+          "months": [6, 7, 8, 9, 10],
+          "periods": {
+            "peak": ["07:00-23:00"],
+            "flat": ["07:00-23:00"],
+            "valley": ["23:00-24:00", "00:00-07:00"]
+          },
+          "tiers": [
+            {
+              "up_to": 180,
+              "rates": {
+                "valley": 0.175,
+                "flat": 0.5224,
+                "peak": 0.5224,
+                "tip": 0.5224
+              }
+            },
+            {
+              "up_to": 280,
+              "rates": {
+                "valley": 0.275,
+                "flat": 0.6224,
+                "peak": 0.6224,
+                "tip": 0.6224
+              }
+            },
+            {
+              "up_to": null,
+              "rates": {
+                "valley": 0.475,
+                "flat": 0.8224,
+                "peak": 0.8224,
+                "tip": 0.8224
+              }
+            }
+          ]
+        }
+      ],
+      "tip_rules": []
+    }
+  ]
+}

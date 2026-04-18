@@ -1,22 +1,98 @@
-
-from db import MysqlDB
 import os
+import sqlite3
+
+from db import SqliteDB
 
 
-def test_mysql() -> None:
-    os.environ["MYSQL_HOST"] = "192.168.28.68"
-    os.environ["MYSQL_USER"] = "test"
-    os.environ["MYSQL_PASSWORD"] = "test-123.a"
-    os.environ["MYSQL_DATABASE"] = "test"
-    os.environ["MYSQL_PORT"] = "3306"
-    db = MysqlDB()
-    assert db.connect_user_db("test_user") is True
-    assert db.insert_data({"date": "2023-10-02", "usage": 123.45}) is True
-    assert db.insert_expand_data({"name": "test_key", "value": "test_value"}) is True
-    # Clean up environment variables
-    del os.environ["MYSQL_HOST"]
-    del os.environ["MYSQL_USER"]
-    del os.environ["MYSQL_PASSWORD"]
-    del os.environ["MYSQL_DATABASE"]
-    del os.environ["MYSQL_PORT"]
-    
+def test_sqlite_three_table_schema(tmp_path) -> None:
+    db_path = tmp_path / "test_homeassistant.db"
+    os.environ["DB_NAME"] = str(db_path)
+    db = SqliteDB()
+
+    try:
+        assert db.connect_user_db("test_user") is True
+        assert db.insert_daily_data(
+            {
+                "date": "2026-04-15",
+                "total_usage": 5.26,
+                "total_charge": None,
+                "valley_usage": 1.0,
+                "flat_usage": 2.0,
+                "peak_usage": 2.26,
+                "tip_usage": 0.0,
+            }
+        ) is True
+        assert db.insert_monthly_data(
+            {
+                "month": "2026-04",
+                "total_usage": 146,
+                "total_charge": 64.17,
+                "valley_usage": 0,
+                "flat_usage": 0,
+                "peak_usage": 0,
+                "tip_usage": 0,
+            }
+        ) is True
+        assert db.insert_yearly_data(
+            {
+                "year": "2026",
+                "total_usage": 495,
+                "total_charge": 228.91,
+                "valley_usage": 0,
+                "flat_usage": 0,
+                "peak_usage": 0,
+                "tip_usage": 0,
+            }
+        ) is True
+        db.close_connect()
+
+        conn = sqlite3.connect(db_path)
+        cur = conn.cursor()
+        cur.execute("SELECT user_id, date, total_usage FROM daily_usage")
+        assert cur.fetchone() == ("test_user", "2026-04-15", 5.26)
+
+        cur.execute("SELECT user_id, month, total_usage, total_charge FROM monthly_usage")
+        assert cur.fetchone() == ("test_user", "2026-04", 146.0, 64.17)
+
+        cur.execute("SELECT user_id, year, total_usage, total_charge FROM yearly_usage")
+        assert cur.fetchone() == ("test_user", "2026", 495.0, 228.91)
+        conn.close()
+    finally:
+        os.environ.pop("DB_NAME", None)
+
+
+def test_sqlite_migrates_legacy_tables(tmp_path) -> None:
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(db_path)
+    cur = conn.cursor()
+    cur.execute("CREATE TABLE dailytest_user (date DATE PRIMARY KEY NOT NULL, usage REAL NOT NULL)")
+    cur.execute("CREATE TABLE datatest_user (name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
+    cur.execute("INSERT INTO dailytest_user VALUES ('2026-04-15', 5.26)")
+    cur.execute("INSERT INTO datatest_user VALUES ('daily_date', '2026-04-15')")
+    cur.execute("INSERT INTO datatest_user VALUES ('daily_usage', '5.26')")
+    cur.execute("INSERT INTO datatest_user VALUES ('yearly_usage', '495')")
+    cur.execute("INSERT INTO datatest_user VALUES ('yearly_charge', '228.91')")
+    cur.execute("INSERT INTO datatest_user VALUES ('2026-03-01 00:00:00-2026-03-31 00:00:00usage', '146')")
+    cur.execute("INSERT INTO datatest_user VALUES ('2026-03-01 00:00:00-2026-03-31 00:00:00charge', '64.17')")
+    conn.commit()
+    conn.close()
+
+    os.environ["DB_NAME"] = str(db_path)
+    db = SqliteDB()
+    try:
+        assert db.connect_user_db("test_user") is True
+        db.close_connect()
+
+        conn = sqlite3.connect(db_path)
+        cur = conn.cursor()
+        cur.execute("SELECT user_id, date, total_usage FROM daily_usage WHERE user_id = ?", ("test_user",))
+        assert cur.fetchone() == ("test_user", "2026-04-15", 5.26)
+
+        cur.execute("SELECT user_id, month, total_usage, total_charge FROM monthly_usage WHERE user_id = ?", ("test_user",))
+        assert cur.fetchone() == ("test_user", "2026-03", 146.0, 64.17)
+
+        cur.execute("SELECT user_id, year, total_usage, total_charge FROM yearly_usage WHERE user_id = ?", ("test_user",))
+        assert cur.fetchone() == ("test_user", "2026", 495.0, 228.91)
+        conn.close()
+    finally:
+        os.environ.pop("DB_NAME", None)

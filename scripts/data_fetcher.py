@@ -2,10 +2,13 @@ import logging
 import os
 import re
 import time
+import inspect
+import json
 
 import random
 import base64
 from datetime import datetime
+from datetime import timedelta
 from selenium import webdriver
 from selenium.webdriver import ActionChains
 from selenium.webdriver.edge.service import Service as EdgeService
@@ -23,9 +26,15 @@ from const import *
 import numpy as np
 # import cv2
 from io import BytesIO
+from pathlib import Path
 from PIL import Image
 from onnx import ONNX
 import platform
+from tou_price import TimeOfUsePriceResolver
+
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT_DIR / "data"
 
 
 def base64_to_PLI(base64_str: str):
@@ -83,7 +92,7 @@ def get_transparency_location(image):
 class DataFetcher:
 
     def __init__(self, username: str, password: str):
-        if 'PYTHON_IN_DOCKER' not in os.environ: 
+        if 'PYTHON_IN_DOCKER' not in os.environ:
             import dotenv
             dotenv.load_dotenv(verbose=True)
         self._username = username
@@ -97,25 +106,220 @@ class DataFetcher:
         self.IGNORE_USER_ID = os.getenv("IGNORE_USER_ID", "xxxxx,xxxxx").split(",")
         self.QR_CODE_LOGIN_WAIT_COUNT = int(os.getenv("QR_CODE_LOGIN_WAIT_COUNT", 7))
         self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT = int(os.getenv("QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT", 10))
+        self.tou_price_resolver = TimeOfUsePriceResolver()
         self._init_db()
-    
+
     def _init_db(self):
         self.db_type = os.getenv("DB_TYPE", "None").lower()
-        if self.db_type == 'mysql':
-            from db import MysqlDB
-            self.db = MysqlDB()
-            logging.info("Using MySQL database to store data.")
-        elif self.db_type == 'sqlite':
+        if self.db_type == 'sqlite':
             from db import SqliteDB
             self.db = SqliteDB()
-            logging.info("Using Sqlite database to store data.")
+            logging.info("Using SQLite database to store data.")
         else:
             self.db = None
+            if self.db_type not in ('none', ''):
+                logging.warning("Unsupported DB_TYPE=%s, database storage disabled.", self.db_type)
             logging.info("No database will be used to store data.")
+
+    def _trace_dir(self) -> Path:
+        trace_dir = DATA_DIR / "pages"
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        return trace_dir
+
+    def _session_file(self) -> Path:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        return DATA_DIR / "sgcc_session.json"
+
+    def _resolve_trace_label(self, label: Optional[str] = None) -> str:
+        if label:
+            return label
+        frame = inspect.stack()[2]
+        return f"{frame.function}_line_{frame.lineno}"
+
+    def _log_page_state(self, driver, label: Optional[str] = None) -> None:
+        if driver is None:
+            return
+
+        step_label = self._resolve_trace_label(label)
+        safe_label = re.sub(r"[^a-zA-Z0-9_.-]+", "_", step_label)[:80]
+        base_path = self._trace_dir() / safe_label
+
+        try:
+            current_url = driver.current_url
+        except Exception as exc:
+            current_url = f"<failed to read current_url: {exc}>"
+        try:
+            current_title = driver.title
+        except Exception as exc:
+            current_title = f"<failed to read title: {exc}>"
+        try:
+            page_source = driver.page_source or ""
+        except Exception as exc:
+            page_source = f"<failed to read page_source: {exc}>"
+
+        logging.info("Page trace [%s] url=%s title=%s", step_label, current_url, current_title)
+
+        try:
+            (base_path.with_suffix(".html.txt")).write_text(
+                f"step={step_label}\nurl={current_url}\ntitle={current_title}\n\n{page_source}",
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            logging.warning("Failed to write HTML trace for [%s]: %s", step_label, exc)
+
+        try:
+            self._save_page_snapshot(driver, base_path.with_suffix(".png"))
+        except Exception as exc:
+            logging.warning("Failed to save screenshot for [%s]: %s", step_label, exc)
+
+    def _clear_persisted_session(self) -> None:
+        session_file = self._session_file()
+        try:
+            if session_file.exists():
+                session_file.unlink()
+                logging.info("Removed expired session file %s", session_file)
+        except Exception as exc:
+            logging.warning("Failed to remove session file %s: %s", session_file, exc)
+
+    def _save_session(self, driver) -> None:
+        session_file = self._session_file()
+        try:
+            payload = {
+                "saved_at": datetime.now().isoformat(),
+                "current_url": driver.current_url,
+                "cookies": driver.get_cookies(),
+            }
+            session_file.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            logging.info("Saved login session to %s", session_file)
+        except Exception as exc:
+            logging.warning("Failed to persist login session: %s", exc)
+
+    def _can_use_session(self, driver) -> bool:
+        try:
+            current_url = driver.current_url or ""
+            if current_url.startswith(LOGIN_URL):
+                return False
+            markers = [
+                (By.CLASS_NAME, "el-dropdown"),
+                (By.XPATH, "//div[contains(@class,'el-tabs__nav')]"),
+                (By.XPATH, "//span[contains(text(),'退出登录') or contains(text(),'我的')]"),
+            ]
+            for by, value in markers:
+                if driver.find_elements(by, value):
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def _restore_session(self, driver) -> bool:
+        session_file = self._session_file()
+        if not session_file.exists():
+            return False
+
+        try:
+            payload = json.loads(session_file.read_text(encoding="utf-8"))
+            cookies = payload.get("cookies") or []
+            if not cookies:
+                logging.info("Session file %s has no cookies, skip restore.", session_file)
+                return False
+
+            driver.get("https://95598.cn/")
+            for cookie in cookies:
+                restored_cookie = dict(cookie)
+                same_site = restored_cookie.get("sameSite")
+                if same_site not in {"Strict", "Lax", "None"}:
+                    restored_cookie.pop("sameSite", None)
+                try:
+                    driver.add_cookie(restored_cookie)
+                except Exception as exc:
+                    logging.debug("Skip one cookie during session restore: %s", exc)
+
+            driver.get(BALANCE_URL)
+            self._log_page_state(driver, "after_restore_session_open_balance")
+            self._step_sleep(driver, "after_restore_session_open_balance")
+            if self._can_use_session(driver):
+                logging.info("Reused persisted login session successfully.")
+                return True
+
+            logging.info("Persisted session is no longer valid, will relogin.")
+            self._clear_persisted_session()
+            return False
+        except Exception as exc:
+            logging.warning("Failed to restore persisted session: %s", exc)
+            self._clear_persisted_session()
+            return False
+
+    def _progress_date(self) -> str:
+        return datetime.now().strftime("%Y-%m-%d")
+
+    def _is_progress_current(self, progress: dict) -> bool:
+        return (progress or {}).get("fetch_date") == self._progress_date()
+
+    def _has_completed_stage(self, progress: dict, stage: str) -> bool:
+        stage_order = {
+            "none": 0,
+            "balance": 1,
+            "yearly": 2,
+            "monthly": 3,
+            "daily": 4,
+            "tou": 5,
+            "persist": 6,
+            "complete": 7,
+        }
+        current_stage = (progress or {}).get("stage", "none")
+        return stage_order.get(current_stage, 0) >= stage_order.get(stage, 0)
+
+    def _save_page_snapshot(self, driver, target_path: Path) -> None:
+        """Prefer a full-page screenshot so debug captures match what we see better."""
+        try:
+            metrics = driver.execute_cdp_cmd("Page.getLayoutMetrics", {})
+            content_size = metrics.get("contentSize", {})
+            width = max(1280, int(content_size.get("width", 1280)))
+            height = max(720, int(content_size.get("height", 720)))
+            driver.execute_cdp_cmd(
+                "Emulation.setDeviceMetricsOverride",
+                {
+                    "mobile": False,
+                    "width": width,
+                    "height": height,
+                    "deviceScaleFactor": 1,
+                },
+            )
+            result = driver.execute_cdp_cmd(
+                "Page.captureScreenshot",
+                {
+                    "format": "png",
+                    "captureBeyondViewport": True,
+                    "fromSurface": True,
+                },
+            )
+            target_path.write_bytes(base64.b64decode(result["data"]))
+            logging.info("Saved full-page screenshot to %s", target_path)
+            return
+        except Exception as exc:
+            logging.warning("Full-page screenshot failed, fallback to viewport screenshot: %s", exc)
+        finally:
+            try:
+                driver.execute_cdp_cmd("Emulation.clearDeviceMetricsOverride", {})
+            except Exception:
+                pass
+
+        driver.save_screenshot(str(target_path))
+        logging.info("Saved viewport screenshot to %s", target_path)
+
+    def _step_sleep(self, driver, label: Optional[str] = None, multiplier: int = 1) -> None:
+        step_label = self._resolve_trace_label(label)
+        seconds = self.RETRY_WAIT_TIME_OFFSET_UNIT * multiplier
+        logging.info("Sleep %ss for step [%s]", seconds, step_label)
+        time.sleep(seconds)
 
     # @staticmethod
     def _click_button(self, driver, button_search_type, button_search_key):
         '''wrapped click function, click only when the element is clickable'''
+        self._log_page_state(driver, f"before_click_{button_search_key}")
         click_element = driver.find_element(button_search_type, button_search_key)
         # logging.info(f"click_element:{button_search_key}.is_displayed() = {click_element.is_displayed()}\r")
         # logging.info(f"click_element:{button_search_key}.is_enabled() = {click_element.is_enabled()}\r")
@@ -165,9 +369,6 @@ class DataFetcher:
         time.sleep(random.uniform(0.05, 0.15))
         ActionChains(driver).release().perform()
 
-    def insert_expand_data(self, data:dict):
-        self.db.insert_expand_data(data)
-                
     def _get_webdriver(self):
         if platform.system() == 'Windows':
             driver = webdriver.Edge(service=EdgeService(EdgeChromiumDriverManager(
@@ -207,11 +408,12 @@ class DataFetcher:
     def _login(self, driver, phone_code = False):
         try:
             driver.get(LOGIN_URL)
+            self._log_page_state(driver, "after_open_login_url")
             WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME * 3).until(EC.visibility_of_element_located((By.CLASS_NAME, "user")))
         except:
             logging.debug(f"Login failed, open URL: {LOGIN_URL} failed.")
         logging.info(f"Open LOGIN_URL:{LOGIN_URL}.\r")
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT*2)
+        self._step_sleep(driver, "login_page_load")
         # swtich to username-password login page
         # 临时关闭隐式等待，避免与 WebDriverWait 叠加导致超时
         driver.implicitly_wait(0)
@@ -226,11 +428,11 @@ class DataFetcher:
         driver.execute_script("arguments[0].click();", element)
         logging.info("find_element 'user'.\r")
         self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[1]/div[1]/div[2]/span')
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._step_sleep(driver, "after_switch_to_password_tab")
         # click agree button
         self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[2]/div[1]/form/div[1]/div[3]/div/span[2]')
         logging.info("Click the Agree option.\r")
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._step_sleep(driver, "after_click_agree")
         if phone_code:
             self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[1]/div[1]/div[3]/span')
             input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
@@ -242,7 +444,7 @@ class DataFetcher:
             logging.info(f"input_elements verification code: {code}.\r")
             # click login button
             self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[2]/div[2]/form/div[2]/div/button/span')
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT*2)
+            self._step_sleep(driver, "after_submit_phone_code_login")
             logging.info("Click login button.\r")
 
             return True
@@ -257,19 +459,19 @@ class DataFetcher:
 
             # click login button
             self._click_button(driver, By.CLASS_NAME, "el-button.el-button--primary")
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT*2)
+            self._step_sleep(driver, "after_submit_password_login")
             logging.info("Click login button.\r")
             # sometimes ddddOCR may fail, so add retry logic)
             for retry_times in range(1, self.RETRY_TIMES_LIMIT + 1):
-                
+
                 el = driver.find_element(By.XPATH, '//*[@id="login_box"]/div[1]/div[1]/div[2]/span')
                 driver.execute_script("arguments[0].click();", el)
                 #get canvas image
                 background_JS = 'return document.getElementById("slideVerify").childNodes[0].toDataURL("image/png");'
                 # targe_JS = 'return document.getElementsByClassName("slide-verify-block")[0].toDataURL("image/png");'
                 # get base64 image data
-                im_info = driver.execute_script(background_JS) 
-                background = im_info.split(',')[1]  
+                im_info = driver.execute_script(background_JS)
+                background = im_info.split(',')[1]
                 background_image = base64_to_PLI(background)
                 logging.info(f"Get electricity canvas image successfully.\r")
                 distance = self.onnx.get_distance(background_image)
@@ -280,7 +482,7 @@ class DataFetcher:
                 scale = canvas_width / 416.0
                 # https://github.com/ARC-MX/sgcc_electricity_new/issues/242
                 img_distance = distance * scale # 图片空缺的实际距离
-                
+
                 # 滑块滑动和图片空缺的移动不一致
                 max_sliding = 410 - 40 # 滑块最多可以滑动的距离  图片 - 滑块宽度 = 370
                 img_max_sliding = 418 - 68 # 图片最多可以滑动的距离 滑动到最大时候会超出背景，且和滑块的相对位置会发生变化 最右侧是418 - 图片宽度 = 350
@@ -289,7 +491,7 @@ class DataFetcher:
                 logging.info(f"CAPTCHA distance={distance}, img_distance={img_distance:.3f}, canvas_width={canvas_width}, scale={scale:.3f}, sliding_scale={sliding_scale:.3f}, scaled={scaled_distance}\r")
 
                 self._sliding_track(driver, scaled_distance)
-                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+                self._step_sleep(driver, f"after_sliding_captcha_attempt_{retry_times}")
                 if (driver.current_url == LOGIN_URL): # if login not success
                     try:
                         error = self._get_error_message(driver, "//div[@class='errmsg-tip']//span")
@@ -300,7 +502,7 @@ class DataFetcher:
                             logging.info(f"Sliding CAPTCHA recognition failed and reloaded.\r")
 
                         self._click_button(driver, By.CLASS_NAME, "el-button.el-button--primary")
-                        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT*2)
+                        self._step_sleep(driver, f"after_reload_login_attempt_{retry_times}")
                         continue
                     except:
                         logging.debug(
@@ -337,7 +539,7 @@ class DataFetcher:
         driver.execute_script("arguments[0].click();", element)
         logging.info("switch to qrcode mode")
 
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._step_sleep(driver, "after_switch_to_qrcode_mode")
         # 获取登录二维码
         qrElement = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
             EC.visibility_of_element_located((By.XPATH, "//div[@class='sweepCodePic']//img")))
@@ -352,13 +554,22 @@ class DataFetcher:
           logging.info('qrcode img src not base64')
           img_screenshot = qrElement.screenshot_as_png
 
-        with open("/data/login_qr_code.png", "wb") as f:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        qr_code_path = DATA_DIR / "login_qr_code.png"
+        with open(qr_code_path, "wb") as f:
             f.write(img_screenshot)
-            logging.info("save qrcode to /data/login_qr_code.png")
+            logging.info("save qrcode to %s", qr_code_path)
 
         from notify import UrlLoginQrCodeNotify
         notifyFunc = UrlLoginQrCodeNotify()
-        notifyFunc(img_screenshot)
+        notify_sent = notifyFunc(img_screenshot)
+        if notify_sent:
+            logging.info("QRCode notification sent successfully.")
+        else:
+            logging.warning(
+                "QRCode notification was not sent. Please use the local file at %s to scan.",
+                qr_code_path,
+            )
         for i in range(1, self.QR_CODE_LOGIN_WAIT_COUNT + 1):
             logging.info(f'qrcode check login wait[{self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT}] count[{i}]')
             time.sleep(self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT)
@@ -374,32 +585,36 @@ class DataFetcher:
         logging.warning("qrcode Login timeout")
 
         return False
-        
+
     def fetch(self):
 
         """main logic here"""
 
         driver = self._get_webdriver()
         ErrorWatcher.instance().set_driver(driver)
-        
-        driver.maximize_window() 
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+
+        driver.maximize_window()
+        self._step_sleep(driver, "after_webdriver_init")
         logging.info("Webdriver initialized.")
         updator = SensorUpdator()
-        
+
         try:
-            if os.getenv("DEBUG_MODE", "false").lower() == "true":
-                if self._login(driver,phone_code=True):
-                    logging.info("login successed !")
-                else:
-                    logging.info("login unsuccessed !")
-                    raise Exception("login unsuccessed")
+            if self._restore_session(driver):
+                logging.info("Skip interactive login because a valid session was restored.")
             else:
-                if self._login(driver):
-                    logging.info("login successed !")
+                if os.getenv("DEBUG_MODE", "false").lower() == "true":
+                    if self._login(driver,phone_code=True):
+                        logging.info("login successed !")
+                    else:
+                        logging.info("login unsuccessed !")
+                        raise Exception("login unsuccessed")
                 else:
-                    logging.info("login unsuccessed !")
-                    raise Exception("login unsuccessed")
+                    if self._login(driver):
+                        logging.info("login successed !")
+                    else:
+                        logging.info("login unsuccessed !")
+                        raise Exception("login unsuccessed")
+                self._save_session(driver)
         except Exception as e:
             logging.error(
                 f"Webdriver quit abnormly, reason: {e}. {self.RETRY_TIMES_LIMIT} retry times left.")
@@ -407,36 +622,79 @@ class DataFetcher:
             return
 
         logging.info(f"Login successfully on {LOGIN_URL}")
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._step_sleep(driver, "after_login_success")
         logging.info(f"Try to get the userid list")
         user_id_list = self._get_user_ids(driver)
         logging.info(f"Here are a total of {len(user_id_list)} userids, which are {user_id_list} among which {self.IGNORE_USER_ID} will be ignored.")
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._step_sleep(driver, "after_get_user_ids")
 
 
-        for userid_index, user_id in enumerate(user_id_list):           
-            try: 
-                # switch to electricity charge balance page
-                driver.get(BALANCE_URL) 
-                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
-                self._choose_current_userid(driver,userid_index)
-                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
-                current_userid = self._get_current_userid(driver)
-                if current_userid in self.IGNORE_USER_ID:
-                    logging.info(f"The user ID {current_userid} will be ignored in user_id_list")
+        for userid_index, user_id in enumerate(user_id_list):
+            try:
+                if user_id in self.IGNORE_USER_ID:
+                    logging.info(f"The user ID {user_id} will be ignored in user_id_list")
                     continue
+
+                progress = updator.get_progress(user_id)
+                should_open_balance_page = not (
+                    self._is_progress_current(progress)
+                    and self._has_completed_stage(progress, "balance")
+                )
+
+                if should_open_balance_page:
+                    driver.get(BALANCE_URL)
+                    self._log_page_state(driver, "after_open_balance_url")
+                    self._step_sleep(driver, "after_open_balance_url")
+                    self._choose_current_userid(driver, userid_index)
+                    self._step_sleep(driver, f"after_choose_balance_user_{userid_index}")
+                    current_userid = self._get_current_userid(driver)
+                    if current_userid in self.IGNORE_USER_ID:
+                        logging.info(f"The user ID {current_userid} will be ignored in user_id_list")
+                        continue
                 else:
-                    ### get data 
-                    balance, last_daily_date, last_daily_usage, yearly_charge, yearly_usage, month_charge, month_usage  = self._get_all_data(driver, user_id, userid_index)
-                    updator.update_one_userid(user_id, balance, last_daily_date, last_daily_usage, yearly_charge, yearly_usage, month_charge, month_usage)
-        
-                    time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+                    logging.info(
+                        "Skip opening balance page for %s because today's progress already passed balance stage.",
+                        user_id,
+                    )
+
+                (
+                    balance,
+                    last_daily_date,
+                    last_daily_usage,
+                    last_daily_charge,
+                    yearly_charge,
+                    yearly_usage,
+                    month_charge,
+                    month_usage,
+                    valley_usage,
+                    flat_usage,
+                    peak_usage,
+                    tip_usage,
+                ) = self._get_all_data(driver, user_id, userid_index, updator)
+                updator.update_one_userid(
+                    user_id=user_id,
+                    balance=balance,
+                    last_daily_date=last_daily_date,
+                    last_daily_usage=last_daily_usage,
+                    yearly_charge=yearly_charge,
+                    yearly_usage=yearly_usage,
+                    month_charge=month_charge,
+                    month_usage=month_usage,
+                    last_daily_charge=last_daily_charge,
+                    valley_usage=valley_usage,
+                    flat_usage=flat_usage,
+                    peak_usage=peak_usage,
+                    tip_usage=tip_usage,
+                )
+                updator.update_progress_stage(user_id, "complete", fetch_date=self._progress_date())
+
+                self._step_sleep(driver, f"after_update_user_state_{user_id}")
             except Exception as e:
-                if (userid_index != len(user_id_list)):
+                if userid_index != len(user_id_list) - 1:
                     logging.info(f"The current user {user_id} data fetching failed {e}, the next user data will be fetched.")
                 else:
                     logging.info(f"The user {user_id} data fetching failed, {e}")
-                    logging.info("Webdriver quit after fetching data successfully.")
+                    logging.info("Webdriver will quit after processing the user list.")
                 continue
 
         driver.quit()
@@ -445,60 +703,188 @@ class DataFetcher:
     def _get_current_userid(self, driver):
         current_userid = driver.find_element(By.XPATH, '//*[@id="app"]/div/div/article/div/div/div[2]/div/div/div[1]/div[2]/div/div/div/div[2]/div/div[1]/div/ul/div/li[1]/span[2]').text
         return current_userid
-    
+
     def _choose_current_userid(self, driver, userid_index):
         elements = driver.find_elements(By.CLASS_NAME, "button_confirm")
         if elements:
             self._click_button(driver, By.XPATH, f'''//*[@id="app"]/div/div[2]/div/div/div/div[2]/div[2]/div/button''')
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._step_sleep(driver, f"after_user_confirm_dialog_{userid_index}")
         self._click_button(driver, By.CLASS_NAME, "el-input__suffix")
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._step_sleep(driver, f"after_open_user_selector_{userid_index}")
         self._click_button(driver, By.XPATH, f"/html/body/div[2]/div[1]/div[1]/ul/li[{userid_index+1}]/span")
-        
 
-    def _get_all_data(self, driver, user_id, userid_index):
-        balance = self._get_electric_balance(driver)
-        if (balance is None):
-            logging.error(f"Get electricity charge balance for {user_id} failed, Pass.")
+    def _open_usage_page_for_user(self, driver, userid_index):
+        driver.get(ELECTRIC_USAGE_URL)
+        self._log_page_state(driver, f"after_open_usage_url_{userid_index}")
+        self._step_sleep(driver, f"after_open_usage_url_{userid_index}")
+        self._choose_current_userid(driver, userid_index)
+        self._step_sleep(driver, f"after_choose_usage_user_{userid_index}")
+
+    def _select_usage_year(self, driver, target_year: int) -> bool:
+        target_year = int(target_year)
+        input_xpath = '//*[@id="pane-first"]/div[1]/div/div[1]/div/div/input'
+        try:
+            year_input = driver.find_element(By.XPATH, input_xpath)
+            current_value = (year_input.get_attribute("value") or "").strip()
+            if current_value == str(target_year):
+                return True
+
+            self._click_button(driver, By.XPATH, input_xpath)
+            self._step_sleep(driver, f"after_open_usage_year_selector_{target_year}")
+            option = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                EC.element_to_be_clickable((By.XPATH, f"//span[text() = '{target_year}']"))
+            )
+            driver.execute_script("arguments[0].click();", option)
+            self._step_sleep(driver, f"after_select_usage_year_{target_year}")
+            return True
+        except Exception as exc:
+            logging.warning("Failed to switch usage year to %s: %s", target_year, exc)
+            return False
+
+    def _get_available_usage_years(self, driver):
+        input_xpath = '//*[@id="pane-first"]/div[1]/div/div[1]/div/div/input'
+        years = []
+        try:
+            self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-first']")
+            self._step_sleep(driver, "after_open_yearly_tab_for_available_years")
+            self._click_button(driver, By.XPATH, input_xpath)
+            self._step_sleep(driver, "after_open_usage_year_selector_for_available_years")
+            option_elements = driver.find_elements(
+                By.XPATH,
+                "//div[contains(@class,'el-select-dropdown')]//li//span",
+            )
+            for element in option_elements:
+                text = (element.text or "").strip()
+                if text.isdigit() and len(text) == 4:
+                    years.append(int(text))
+        except Exception as exc:
+            logging.warning("Failed to get available usage years: %s", exc)
+
+        unique_years = sorted(set(years))
+        if not unique_years:
+            current_year = datetime.now().year
+            unique_years = [current_year]
+        return unique_years
+
+
+    def _get_all_data(self, driver, user_id, userid_index, updator: SensorUpdator):
+        progress = updator.get_progress(user_id)
+        cached = updator.get_cached_user_data(user_id)
+        if not self._is_progress_current(progress):
+            updator.update_progress_stage(user_id, "none", fetch_date=self._progress_date())
+            progress = updator.get_progress(user_id)
+            cached = updator.get_cached_user_data(user_id)
+
+        balance = cached.get("balance")
+        if self._has_completed_stage(progress, "balance"):
+            logging.info("Skip balance fetch for %s because today's progress already exists.", user_id)
         else:
-            logging.info(
-                f"Get electricity charge balance for {user_id} successfully, balance is {balance} CNY.")
+            balance = self._get_electric_balance(driver)
+            if (balance is None):
+                logging.error(f"Get electricity charge balance for {user_id} failed, Pass.")
+            else:
+                logging.info(
+                    f"Get electricity charge balance for {user_id} successfully, balance is {balance} CNY.")
+                updator.save_partial_data(user_id, balance=balance)
+                updator.update_progress_stage(user_id, "balance", fetch_date=self._progress_date())
+                progress = updator.get_progress(user_id)
         #time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
         # swithc to electricity usage page
         driver.get(ELECTRIC_USAGE_URL)
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._log_page_state(driver, f"after_open_usage_url_for_{user_id}")
+        self._step_sleep(driver, f"after_open_usage_url_for_{user_id}")
         self._choose_current_userid(driver, userid_index)
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+        self._step_sleep(driver, f"after_choose_usage_user_for_{user_id}")
         # get data for each user id
-        yearly_usage, yearly_charge = self._get_yearly_data(driver)
+        yearly_usage = cached.get("yearly_usage")
+        yearly_charge = cached.get("yearly_charge")
+        if self._has_completed_stage(progress, "yearly"):
+            logging.info("Skip yearly fetch for %s because today's progress already exists.", user_id)
+        else:
+            yearly_usage, yearly_charge = self._get_yearly_data(driver)
 
-        if yearly_usage is None:
-            logging.error(f"Get year power usage for {user_id} failed, pass")
-        else:
-            logging.info(
-                f"Get year power usage for {user_id} successfully, usage is {yearly_usage} kwh")
-        if yearly_charge is None:
-            logging.error(f"Get year power charge for {user_id} failed, pass")
-        else:
-            logging.info(
-                f"Get year power charge for {user_id} successfully, yealrly charge is {yearly_charge} CNY")
+            if yearly_usage is None:
+                logging.error(f"Get year power usage for {user_id} failed, pass")
+            else:
+                logging.info(
+                    f"Get year power usage for {user_id} successfully, usage is {yearly_usage} kwh")
+            if yearly_charge is None:
+                logging.error(f"Get year power charge for {user_id} failed, pass")
+            else:
+                logging.info(
+                    f"Get year power charge for {user_id} successfully, yealrly charge is {yearly_charge} CNY")
+            updator.save_partial_data(user_id, yearly_usage=yearly_usage, yearly_charge=yearly_charge)
+            updator.update_progress_stage(user_id, "yearly", fetch_date=self._progress_date())
+            progress = updator.get_progress(user_id)
 
         # 按月获取数据
-        month, month_usage, month_charge = self._get_month_usage(driver)
-        if month is None:
-            logging.error(f"Get month power usage for {user_id} failed, pass")
+        month = None
+        month_usage = None
+        month_charge = None
+        if self._has_completed_stage(progress, "monthly"):
+            logging.info("Skip monthly fetch for %s because today's progress already exists.", user_id)
+            if cached.get("month_usage") is not None:
+                month_usage = [cached.get("month_usage")]
+            if cached.get("month_charge") is not None:
+                month_charge = [cached.get("month_charge")]
         else:
-            for m in range(len(month)):
-                logging.info(f"Get month power charge for {user_id} successfully, {month[m]} usage is {month_usage[m]} KWh, charge is {month_charge[m]} CNY.")
+            month, month_usage, month_charge = self._get_month_usage(driver)
+            if month is None:
+                logging.error(f"Get month power usage for {user_id} failed, pass")
+            else:
+                for m in range(len(month)):
+                    logging.info(f"Get month power charge for {user_id} successfully, {month[m]} usage is {month_usage[m]} KWh, charge is {month_charge[m]} CNY.")
+                updator.save_partial_data(
+                    user_id,
+                    month_usage=month_usage[-1] if month_usage else None,
+                    month_charge=month_charge[-1] if month_charge else None,
+                )
+                updator.update_progress_stage(user_id, "monthly", fetch_date=self._progress_date())
+                progress = updator.get_progress(user_id)
         # get yesterday usage
-        last_daily_date, last_daily_usage = self._get_yesterday_usage(driver)
-        if last_daily_usage is None:
-            logging.error(f"Get daily power consumption for {user_id} failed, pass")
+        last_daily_date = cached.get("last_daily_date")
+        last_daily_usage = cached.get("last_daily_usage")
+        if self._has_completed_stage(progress, "daily"):
+            logging.info("Skip daily fetch for %s because today's progress already exists.", user_id)
         else:
-            logging.info(
-                f"Get daily power consumption for {user_id} successfully, , {last_daily_date} usage is {last_daily_usage} kwh.")
-        if month is None:
-            logging.error(f"Get month power usage for {user_id} failed, pass")
+            last_daily_date, last_daily_usage = self._get_yesterday_usage(driver)
+            if last_daily_usage is None:
+                logging.error(f"Get daily power consumption for {user_id} failed, pass")
+            else:
+                logging.info(
+                    f"Get daily power consumption for {user_id} successfully, , {last_daily_date} usage is {last_daily_usage} kwh.")
+                updator.save_partial_data(
+                    user_id,
+                    last_daily_date=last_daily_date,
+                    last_daily_usage=last_daily_usage,
+                )
+                updator.update_progress_stage(user_id, "daily", fetch_date=self._progress_date())
+                progress = updator.get_progress(user_id)
+        valley_usage = cached.get("valley_usage")
+        flat_usage = cached.get("flat_usage")
+        peak_usage = cached.get("peak_usage")
+        tip_usage = cached.get("tip_usage")
+        if self._has_completed_stage(progress, "tou"):
+            logging.info("Skip TOU fetch for %s because today's progress already exists.", user_id)
+        else:
+            valley_usage, flat_usage, peak_usage, tip_usage = self._get_latest_daily_usage_breakdown(driver)
+            if any(value is not None for value in (valley_usage, flat_usage, peak_usage, tip_usage)):
+                logging.info(
+                    f"Get latest time-of-use power usage for {user_id} successfully, valley={valley_usage} KWh, flat={flat_usage} KWh, peak={peak_usage} KWh, tip={tip_usage} KWh."
+                )
+                updator.save_partial_data(
+                    user_id,
+                    valley_usage=valley_usage,
+                    flat_usage=flat_usage,
+                    peak_usage=peak_usage,
+                    tip_usage=tip_usage,
+                )
+                updator.update_progress_stage(user_id, "tou", fetch_date=self._progress_date())
+                progress = updator.get_progress(user_id)
+            else:
+                logging.error(f"Get latest time-of-use power usage for {user_id} failed, pass")
+
+        last_daily_charge = None
 
         # 新增储存用电量
         if self.db is not None:
@@ -506,11 +892,29 @@ class DataFetcher:
             logging.info(f"db is {self.db_type}, we will store the data to the database.")
             # 按天获取数据 7天/30天
             date, usages = self._get_daily_usage_data(driver)
-            self._save_user_data(user_id, balance, last_daily_date, last_daily_usage, date, usages, month, month_usage, month_charge, yearly_charge, yearly_usage)
+            last_daily_charge = self._save_user_data(
+                user_id,
+                last_daily_date,
+                last_daily_usage,
+                last_daily_charge,
+                date,
+                usages,
+                month,
+                month_usage,
+                month_charge,
+                yearly_charge,
+                yearly_usage,
+                valley_usage,
+                flat_usage,
+                peak_usage,
+                tip_usage,
+            )
+            updator.save_partial_data(user_id, last_daily_charge=last_daily_charge)
+            updator.update_progress_stage(user_id, "persist", fetch_date=self._progress_date())
         else:
             logging.info("db is None, we will not store the data to the database.")
 
-        
+
         if month_charge:
             month_charge = month_charge[-1]
         else:
@@ -520,28 +924,41 @@ class DataFetcher:
         else:
             month_usage = None
 
-        return balance, last_daily_date, last_daily_usage, yearly_charge, yearly_usage, month_charge, month_usage
+        return (
+            balance,
+            last_daily_date,
+            last_daily_usage,
+            last_daily_charge,
+            yearly_charge,
+            yearly_usage,
+            month_charge,
+            month_usage,
+            valley_usage,
+            flat_usage,
+            peak_usage,
+            tip_usage,
+        )
 
     def _get_user_ids(self, driver):
         try:
             # 刷新网页
             driver.refresh()
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT*2)
+            self._step_sleep(driver, "after_refresh_user_list_page")
             element = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.presence_of_element_located((By.CLASS_NAME, 'el-dropdown')))
             # click roll down button for user id
             self._click_button(driver, By.XPATH, "//div[@class='el-dropdown']/span")
             logging.debug(f'''self._click_button(driver, By.XPATH, "//div[@class='el-dropdown']/span")''')
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+            self._step_sleep(driver, "after_open_user_dropdown")
             # wait for roll down menu displayed
             target = driver.find_element(By.CLASS_NAME, "el-dropdown-menu.el-popper").find_element(By.TAG_NAME, "li")
             logging.debug(f'''target = driver.find_element(By.CLASS_NAME, "el-dropdown-menu.el-popper").find_element(By.TAG_NAME, "li")''')
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+            self._step_sleep(driver, "after_find_user_dropdown_target")
             WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.visibility_of(target))
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+            self._step_sleep(driver, "after_user_dropdown_visible")
             logging.debug(f'''WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.visibility_of(target))''')
             WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
                 EC.text_to_be_present_in_element((By.XPATH, "//ul[@class='el-dropdown-menu el-popper']/li"), ":"))
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+            self._step_sleep(driver, "after_user_dropdown_text_ready")
 
             # get user id one by one
             userid_elements = driver.find_element(By.CLASS_NAME, "el-dropdown-menu.el-popper").find_elements(By.TAG_NAME, "li")
@@ -550,9 +967,8 @@ class DataFetcher:
                 userid_list.append(re.findall("[0-9]+", element.text)[-1])
             return userid_list
         except Exception as e:
-            logging.error(
-                f"Webdriver quit abnormly, reason: {e}. get user_id list failed.")
-            driver.quit()
+            self._log_page_state(driver, "get_user_ids_failed")
+            raise RuntimeError(f"get user_id list failed: {e}") from e
 
     def _get_electric_balance(self, driver):
         try:
@@ -582,17 +998,16 @@ class DataFetcher:
             logging.error(f"Failed to get balance: {e}")
             return None
 
-    def _get_yearly_data(self, driver):
+    def _get_yearly_data(self, driver, target_year=None):
 
         try:
-            if datetime.now().month == 1:
-                self._click_button(driver, By.XPATH, '//*[@id="pane-first"]/div[1]/div/div[1]/div/div/input')
-                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
-                span_element = driver.find_element(By.XPATH, f"//span[text() = '{datetime.now().year - 1}']")
-                span_element.click()
-                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
             self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-first']")
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+            self._step_sleep(driver, "after_open_yearly_tab")
+            desired_year = target_year
+            if desired_year is None and datetime.now().month == 1:
+                desired_year = datetime.now().year - 1
+            if desired_year is not None and not self._select_usage_year(driver, desired_year):
+                return None, None
             # wait for data displayed
             target = driver.find_element(By.CLASS_NAME, "total")
             WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.visibility_of(target))
@@ -620,7 +1035,7 @@ class DataFetcher:
         try:
             # 点击日用电量
             self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-second']")
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+            self._step_sleep(driver, "after_open_daily_tab_for_yesterday")
             # wait for data displayed
             usage_element = driver.find_element(By.XPATH,
                                                 "//div[@class='el-tab-pane dayd']//div[@class='el-table__body-wrapper is-scrolling-none']/table/tbody/tr[1]/td[2]/div")
@@ -635,18 +1050,179 @@ class DataFetcher:
             logging.error(f"The yesterday data get failed : {e}")
             return None, None
 
-    def _get_month_usage(self, driver):
+    def _get_latest_daily_usage_breakdown(self, driver):
+        """获取最近一天的谷平峰尖用电量"""
+        selectors = (
+            ".//p[.//text()[contains(.,'谷用电')]]//span[contains(@class,'num')]",
+            ".//p[.//text()[contains(.,'平用电')]]//span[contains(@class,'num')]",
+            ".//p[.//text()[contains(.,'峰用电')]]//span[contains(@class,'num')]",
+            ".//p[.//text()[contains(.,'尖用电')]]//span[contains(@class,'num')]",
+        )
+        try:
+            self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-second']")
+            self._step_sleep(driver, "after_open_daily_tab_for_tou_breakdown")
+            expand_icon = driver.find_element(
+                By.XPATH,
+                "//div[@class='el-tab-pane dayd']//div[contains(@class,'el-table__body-wrapper')]//table/tbody/tr[1]//div[contains(@class,'el-table__expand-icon')]",
+            )
+            if "el-table__expand-icon--expanded" not in (expand_icon.get_attribute("class") or ""):
+                driver.execute_script("arguments[0].click();", expand_icon)
+            expanded_cell = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                EC.visibility_of_element_located(
+                    (
+                        By.XPATH,
+                        "//div[@class='el-tab-pane dayd']//table/tbody/tr[1]/following-sibling::tr[1]//td[contains(@class,'el-table__expanded-cell')]",
+                    )
+                )
+            )
+            values = []
+            for selector in selectors:
+                values.append(float(expanded_cell.find_element(By.XPATH, selector).text.strip()))
+            return tuple(values)
+        except Exception as e:
+            logging.error(f"The latest daily usage breakdown data get failed : {e}")
+            return None, None, None, None
+
+    def _set_daily_retention_days(self, driver, retention_days=30) -> bool:
+        self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-second']")
+        self._step_sleep(driver, "after_open_daily_tab_for_retention")
+        try:
+            if retention_days == 7:
+                self._click_button(driver, By.XPATH, "//*[@id='pane-second']/div[1]/div/label[1]/span[1]")
+            elif retention_days == 30:
+                self._click_button(driver, By.XPATH, "//*[@id='pane-second']/div[1]/div/label[2]/span[1]")
+            else:
+                logging.error("Unsupported retention days value: %s", retention_days)
+                return False
+            self._step_sleep(driver, f"after_set_daily_retention_{retention_days}")
+            return True
+        except Exception as exc:
+            logging.warning("Failed to switch daily retention days to %s: %s", retention_days, exc)
+            return False
+
+    def _extract_daily_usage_rows(self, driver):
+        usage_element = driver.find_element(
+            By.XPATH,
+            "//div[@class='el-tab-pane dayd']//div[@class='el-table__body-wrapper is-scrolling-none']/table/tbody/tr[1]/td[2]/div",
+        )
+        WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.visibility_of(usage_element))
+
+        days_element = driver.find_elements(
+            By.XPATH,
+            "//*[@id='pane-second']/div[2]/div[2]/div[1]/div[3]/table/tbody/tr",
+        )
+        date = []
+        usages = []
+        for row in days_element:
+            cells = row.find_elements(By.XPATH, "./td")
+            if len(cells) < 2:
+                logging.debug("Skip non-data daily row, td count=%s, text=%s", len(cells), row.text)
+                continue
+
+            day_elements = row.find_elements(By.XPATH, "./td[1]/div")
+            usage_elements = row.find_elements(By.XPATH, "./td[2]/div")
+            if not day_elements or not usage_elements:
+                logging.debug("Skip malformed daily row, text=%s", row.text)
+                continue
+
+            day = (day_elements[0].text or "").strip()
+            usage = (usage_elements[0].text or "").strip()
+            if day and usage:
+                usages.append(usage)
+                date.append(day)
+        return date, usages
+
+    def _get_daily_period_label(self, driver):
+        patterns = [
+            "//*[@id='pane-second']//div[contains(@class,'el-date-editor')]//input",
+            "//*[@id='pane-second']//div[contains(@class,'date')]//input",
+            "//*[@id='pane-second']//div[contains(@class,'el-picker-panel')]//span",
+            "//*[@id='pane-second']//span[contains(text(),'年') or contains(text(),'-') or contains(text(),'/')]",
+        ]
+        for xpath in patterns:
+            try:
+                elements = driver.find_elements(By.XPATH, xpath)
+                for element in elements:
+                    text = (element.get_attribute("value") or element.text or "").strip()
+                    if re.search(r"\d{4}[-/年]\d{1,2}", text):
+                        return text
+            except Exception:
+                continue
+        return None
+
+    def _click_daily_month_nav(self, driver, direction: str) -> bool:
+        candidate_xpaths = {
+            "prev": [
+                "//*[@id='pane-second']//*[contains(@class,'el-icon-arrow-left')][1]",
+                "//*[@id='pane-second']//*[contains(@class,'prev')][1]",
+                "//*[@id='pane-second']//button[contains(@class,'prev')][1]",
+            ],
+            "next": [
+                "//*[@id='pane-second']//*[contains(@class,'el-icon-arrow-right')][1]",
+                "//*[@id='pane-second']//*[contains(@class,'next')][1]",
+                "//*[@id='pane-second']//button[contains(@class,'next')][1]",
+            ],
+        }
+        for xpath in candidate_xpaths.get(direction, []):
+            try:
+                element = WebDriverWait(driver, 2).until(
+                    EC.element_to_be_clickable((By.XPATH, xpath))
+                )
+                driver.execute_script("arguments[0].click();", element)
+                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+                return True
+            except Exception:
+                continue
+        return False
+
+    def _collect_recent_daily_history(self, driver, months=3):
+        """Best-effort collector for daily history views.
+
+        The SGCC daily page can show at least the current visible month block.
+        When month navigation controls are available, this method walks backward
+        through recent views and merges all visible rows.
+        """
+        if not self._set_daily_retention_days(driver, retention_days=30):
+            self._set_daily_retention_days(driver, retention_days=7)
+
+        all_rows = {}
+        seen_labels = set()
+
+        for _ in range(max(1, months)):
+            label = self._get_daily_period_label(driver)
+            if label and label in seen_labels:
+                break
+            if label:
+                seen_labels.add(label)
+
+            try:
+                dates, usages = self._extract_daily_usage_rows(driver)
+            except Exception as exc:
+                logging.warning("Failed to extract daily usage rows during history backfill: %s", exc)
+                break
+
+            if not dates:
+                break
+
+            for date, usage in zip(dates, usages):
+                all_rows[str(date).strip()] = float(usage)
+
+            if not self._click_daily_month_nav(driver, "prev"):
+                break
+
+        return sorted(all_rows.items(), key=lambda item: item[0])
+
+    def _get_month_usage(self, driver, target_year=None):
         """获取每月用电量"""
 
         try:
             self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-first']")
-            time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
-            if datetime.now().month == 1:
-                self._click_button(driver, By.XPATH, '//*[@id="pane-first"]/div[1]/div/div[1]/div/div/input')
-                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
-                span_element = driver.find_element(By.XPATH, f"//span[text() = '{datetime.now().year - 1}']")
-                span_element.click()
-                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+            self._step_sleep(driver, "after_open_monthly_tab")
+            desired_year = target_year
+            if desired_year is None and datetime.now().month == 1:
+                desired_year = datetime.now().year - 1
+            if desired_year is not None and not self._select_usage_year(driver, desired_year):
+                return None, None, None
             # wait for month displayed
             target = driver.find_element(By.CLASS_NAME, "total")
             WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.visibility_of(target))
@@ -673,105 +1249,325 @@ class DataFetcher:
     def _get_daily_usage_data(self, driver):
         """储存指定天数的用电量"""
         retention_days = int(os.getenv("DATA_RETENTION_DAYS", 7))  # 默认值为7天
-        self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-second']")
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
-
-        # 7 天在第一个 label, 30 天 开通了智能缴费之后才会出现在第二个, (sb sgcc)
-        if retention_days == 7:
-            self._click_button(driver, By.XPATH, "//*[@id='pane-second']/div[1]/div/label[1]/span[1]")
-        elif retention_days == 30:
-            self._click_button(driver, By.XPATH, "//*[@id='pane-second']/div[1]/div/label[2]/span[1]")
-        else:
-            logging.error(f"Unsupported retention days value: {retention_days}")
+        if not self._set_daily_retention_days(driver, retention_days=retention_days):
             return
+        return self._extract_daily_usage_rows(driver)
 
-        time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
+    def _normalize_month_value(self, raw_month, reference_year):
+        month_text = str(raw_month).strip()
+        full_match = re.search(r"(\d{4}-\d{2})", month_text)
+        if full_match:
+            return full_match.group(1)
+        month_match = re.search(r"(\d{1,2})", month_text)
+        if month_match and reference_year:
+            return f"{reference_year}-{int(month_match.group(1)):02d}"
+        return month_text
 
-        # 等待用电量的数据出现
-        usage_element = driver.find_element(By.XPATH,
-                                            "//div[@class='el-tab-pane dayd']//div[@class='el-table__body-wrapper is-scrolling-none']/table/tbody/tr[1]/td[2]/div")
-        WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.visibility_of(usage_element))
+    def _calculate_latest_daily_charge(
+        self,
+        last_daily_date,
+        valley_usage,
+        flat_usage,
+        peak_usage,
+        tip_usage,
+        month_usage_before,
+    ):
+        if last_daily_date is None:
+            return None
+        if all(value is None for value in (valley_usage, flat_usage, peak_usage, tip_usage)):
+            return None
 
-        # 获取用电量的数据
-        days_element = driver.find_elements(By.XPATH,
-                                            "//*[@id='pane-second']/div[2]/div[2]/div[1]/div[3]/table/tbody/tr")  # 用电量值列表
-        date = []
-        usages = []
-        # 将用电量保存为字典
-        for i in days_element:
-            day = i.find_element(By.XPATH, "td[1]/div").text
-            usage = i.find_element(By.XPATH, "td[2]/div").text
-            if usage != "":
-                usages.append(usage)
-                date.append(day)
-            else:
-                logging.info(f"The electricity consumption of {usage} get nothing")
-        return date, usages
-
-    def _save_user_data(self, user_id, balance, last_daily_date, last_daily_usage, date, usages, month, month_usage, month_charge, yearly_charge, yearly_usage):
-        # 连接数据库集合
-        if self.db.connect_user_db(user_id):
-            # 写入当前户号
-            dic = {'name': 'user', 'value': f"{user_id}"}
-            self.insert_expand_data(dic)
-            # 写入剩余金额
-            dic = {'name': 'balance', 'value': f"{balance}"}
-            self.insert_expand_data(dic)
-            # 写入最近一次更新时间
-            dic = {'name': f"daily_date", 'value': f"{last_daily_date}"}
-            self.insert_expand_data(dic)
-            # 写入最近一次更新时间用电量
-            dic = {'name': f"daily_usage", 'value': f"{last_daily_usage}"}
-            self.insert_expand_data(dic)
-            
-            # 写入年用电量
-            dic = {'name': 'yearly_usage', 'value': f"{yearly_usage}"}
-            self.insert_expand_data(dic)
-            # 写入年用电电费
-            dic = {'name': 'yearly_charge', 'value': f"{yearly_charge} "}
-            self.insert_expand_data(dic)
-
-            if date: 
-                for index in range(len(date)):
-                    dic = {'date': date[index], 'usage': float(usages[index])}
-                    # 插入到数据库
-                    try:
-                        self.db.insert_data(dic)
-                        logging.info(f"The electricity consumption of {usages[index]}KWh on {date[index]} has been successfully deposited into the database")
-                    except Exception as e:
-                        logging.debug(f"The electricity consumption of {date[index]} failed to save to the database, which may already exist: {str(e)}")
-            if month: 
-                for index in range(len(month)):
-                    try:
-                        dic = {'name': f"{month[index]}usage", 'value': f"{month_usage[index]}"}
-                        self.db.insert_expand_data(dic)
-                        dic = {'name': f"{month[index]}charge", 'value': f"{month_charge[index]}"}
-                        self.db.insert_expand_data(dic)
-                    except Exception as e:
-                        logging.debug(f"The electricity consumption of {month[index]} failed to save to the database, which may already exist: {str(e)}")
-            if month_charge:
-                month_charge = month_charge[-1]
-            else:
-                month_charge = None
-                
-            if month_usage:
-                month_usage = month_usage[-1]
-            else:
-                month_usage = None
-            # 写入本月电量
-            dic = {'name': f"month_usage", 'value': f"{month_usage}"}
-            self.insert_expand_data(dic)
-            # 写入本月电费
-            dic = {'name': f"month_charge", 'value': f"{month_charge}"}
-            self.insert_expand_data(dic)
-            # dic = {'date': month[index], 'usage': float(month_usage[index]), 'charge': float(month_charge[index])}
-            self.db.close_connect()
+        daily_charge = self.tou_price_resolver.calculate_daily_charge(
+            last_daily_date,
+            valley_usage,
+            flat_usage,
+            peak_usage,
+            tip_usage,
+            month_usage_before,
+        )
+        if daily_charge is not None:
+            logging.info(
+                "Calculated daily TOU charge for %s: %.2f CNY",
+                last_daily_date,
+                daily_charge,
+            )
         else:
+            logging.info("No matching TOU tariff config found for %s", last_daily_date)
+        return daily_charge
+
+    def _save_user_data(
+        self,
+        user_id,
+        last_daily_date,
+        last_daily_usage,
+        last_daily_charge,
+        date,
+        usages,
+        month,
+        month_usage,
+        month_charge,
+        yearly_charge,
+        yearly_usage,
+        valley_usage,
+        flat_usage,
+        peak_usage,
+        tip_usage,
+    ):
+        if not self.db.connect_user_db(user_id):
             logging.info("The database creation failed and the data was not written correctly.")
-            return
+            return last_daily_charge
 
-if __name__ == "__main__":
-    with open("bg.jpg", "rb") as f:
-        test1 = f.read()
-        print(type(test1))
-        print(test1)
+        if date:
+            for index in range(len(date)):
+                payload = {
+                    'date': date[index],
+                    'total_usage': float(usages[index]),
+                    'total_charge': None,
+                    'valley_usage': 0,
+                    'flat_usage': 0,
+                    'peak_usage': 0,
+                    'tip_usage': 0,
+                }
+                if date[index] == last_daily_date:
+                    payload.update(
+                        {
+                            'total_charge': last_daily_charge,
+                            'valley_usage': valley_usage or 0,
+                            'flat_usage': flat_usage or 0,
+                            'peak_usage': peak_usage or 0,
+                            'tip_usage': tip_usage or 0,
+                        }
+                    )
+                try:
+                    self.db.insert_daily_data(payload)
+                    logging.info(
+                        f"The electricity consumption of {usages[index]}KWh on {date[index]} has been successfully deposited into the database"
+                    )
+                except Exception as e:
+                    logging.debug(
+                        f"The electricity consumption of {date[index]} failed to save to the database: {str(e)}"
+                    )
+        elif last_daily_date and last_daily_usage is not None:
+            self.db.insert_daily_data(
+                {
+                    'date': last_daily_date,
+                    'total_usage': last_daily_usage,
+                    'total_charge': last_daily_charge,
+                    'valley_usage': valley_usage or 0,
+                    'flat_usage': flat_usage or 0,
+                    'peak_usage': peak_usage or 0,
+                    'tip_usage': tip_usage or 0,
+                }
+            )
+
+        month_usage_before = (
+            self.db.get_month_total_usage_before(last_daily_date)
+            if last_daily_date
+            else 0.0
+        )
+        last_daily_charge = self._calculate_latest_daily_charge(
+            last_daily_date,
+            valley_usage,
+            flat_usage,
+            peak_usage,
+            tip_usage,
+            month_usage_before,
+        )
+
+        if last_daily_date and last_daily_usage is not None and last_daily_charge is not None:
+            self.db.insert_daily_data(
+                {
+                    'date': last_daily_date,
+                    'total_usage': last_daily_usage,
+                    'total_charge': last_daily_charge,
+                    'valley_usage': valley_usage or 0,
+                    'flat_usage': flat_usage or 0,
+                    'peak_usage': peak_usage or 0,
+                    'tip_usage': tip_usage or 0,
+                }
+            )
+
+        if month:
+            reference_year = str(last_daily_date)[:4] if last_daily_date else datetime.now().strftime("%Y")
+            for index in range(len(month)):
+                try:
+                    self.db.insert_monthly_data(
+                        {
+                            'month': self._normalize_month_value(month[index], reference_year),
+                            'total_usage': month_usage[index],
+                            'total_charge': month_charge[index],
+                            'valley_usage': 0,
+                            'flat_usage': 0,
+                            'peak_usage': 0,
+                            'tip_usage': 0,
+                        }
+                    )
+                except Exception as e:
+                    logging.debug(
+                        f"The electricity consumption of {month[index]} failed to save to the database: {str(e)}"
+                    )
+
+        if yearly_usage is not None:
+            year = None
+            if last_daily_date:
+                year = str(last_daily_date)[:4]
+            elif month:
+                year = str(month[0]).strip()[:4]
+            else:
+                year = datetime.now().strftime("%Y")
+            self.db.insert_yearly_data(
+                {
+                    'year': year,
+                    'total_usage': yearly_usage,
+                    'total_charge': yearly_charge,
+                    'valley_usage': 0,
+                    'flat_usage': 0,
+                    'peak_usage': 0,
+                    'tip_usage': 0,
+                }
+            )
+
+        self.db.close_connect()
+        return last_daily_charge
+
+    def backfill_history(self, start_year=None, end_year=None):
+        """One-off history backfill for daily/monthly/yearly data.
+
+        Monthly/yearly data is fetched per available usage year. Daily history is
+        collected from the recent daily views and will walk backward through up
+        to three visible month blocks when the page exposes month navigation.
+        """
+        if self.db is None:
+            raise RuntimeError("History backfill requires DB_TYPE=SQLITE.")
+
+        if start_year is not None:
+            start_year = int(start_year)
+        if end_year is not None:
+            end_year = int(end_year)
+
+        driver = self._get_webdriver()
+        ErrorWatcher.instance().set_driver(driver)
+        driver.maximize_window()
+        self._step_sleep(driver, "after_backfill_webdriver_init")
+        logging.info("Webdriver initialized for history backfill.")
+        updator = SensorUpdator()
+
+        try:
+            if not self._login(driver):
+                raise RuntimeError("login unsuccessed")
+
+            logging.info("Login successfully on %s", LOGIN_URL)
+            self._step_sleep(driver, "after_backfill_login_success")
+            user_id_list = self._get_user_ids(driver)
+            logging.info("History backfill user list: %s", user_id_list)
+
+            for userid_index, user_id in enumerate(user_id_list):
+                if user_id in self.IGNORE_USER_ID:
+                    logging.info("Skip ignored user id %s during history backfill", user_id)
+                    continue
+
+                self._open_usage_page_for_user(driver, userid_index)
+                available_years = self._get_available_usage_years(driver)
+                target_years = [
+                    year for year in available_years
+                    if (start_year is None or year >= start_year)
+                    and (end_year is None or year <= end_year)
+                ]
+                logging.info(
+                    "History backfill for user %s, available years=%s, target years=%s",
+                    user_id,
+                    available_years,
+                    target_years,
+                )
+
+                if not target_years:
+                    continue
+                if not self.db.connect_user_db(user_id):
+                    logging.warning("Skip history backfill for user %s because DB init failed", user_id)
+                    continue
+
+                try:
+                    history_progress = updator.get_history_backfill(user_id)
+                    completed_years = {str(year) for year in history_progress.get("completed_years", [])}
+
+                    if not history_progress.get("daily_backfill_done"):
+                        self._open_usage_page_for_user(driver, userid_index)
+                        recent_daily_rows = self._collect_recent_daily_history(driver, months=3)
+                        for date, usage in recent_daily_rows:
+                            self.db.insert_daily_data(
+                                {
+                                    'date': date,
+                                    'total_usage': usage,
+                                    'total_charge': None,
+                                    'valley_usage': 0,
+                                    'flat_usage': 0,
+                                    'peak_usage': 0,
+                                    'tip_usage': 0,
+                                }
+                            )
+                        updator.update_history_backfill(
+                            user_id,
+                            daily_backfill_done=True,
+                            daily_rows=len(recent_daily_rows),
+                        )
+                        logging.info(
+                            "History backfill collected %s daily rows for user %s",
+                            len(recent_daily_rows),
+                            user_id,
+                        )
+                    else:
+                        logging.info("Skip daily history backfill for user %s because it is already complete.", user_id)
+
+                    for year in target_years:
+                        if str(year) in completed_years:
+                            logging.info("Skip history backfill for user %s year %s because it is already complete.", user_id, year)
+                            continue
+
+                        self._open_usage_page_for_user(driver, userid_index)
+                        yearly_usage, yearly_charge = self._get_yearly_data(driver, target_year=year)
+                        month, month_usage, month_charge = self._get_month_usage(driver, target_year=year)
+
+                        if month:
+                            for index in range(len(month)):
+                                self.db.insert_monthly_data(
+                                    {
+                                        'month': self._normalize_month_value(month[index], str(year)),
+                                        'total_usage': month_usage[index],
+                                        'total_charge': month_charge[index],
+                                        'valley_usage': 0,
+                                        'flat_usage': 0,
+                                        'peak_usage': 0,
+                                        'tip_usage': 0,
+                                    }
+                                )
+
+                        if yearly_usage is not None:
+                            self.db.insert_yearly_data(
+                                {
+                                    'year': str(year),
+                                    'total_usage': yearly_usage,
+                                    'total_charge': yearly_charge,
+                                    'valley_usage': 0,
+                                    'flat_usage': 0,
+                                    'peak_usage': 0,
+                                    'tip_usage': 0,
+                                }
+                            )
+
+                        logging.info(
+                            "History backfill completed for user %s year %s: months=%s yearly_usage=%s yearly_charge=%s",
+                            user_id,
+                            year,
+                            len(month or []),
+                            yearly_usage,
+                            yearly_charge,
+                        )
+                        completed_years.add(str(year))
+                        updator.update_history_backfill(
+                            user_id,
+                            completed_years=sorted(completed_years),
+                        )
+                finally:
+                    self.db.close_connect()
+        finally:
+            driver.quit()

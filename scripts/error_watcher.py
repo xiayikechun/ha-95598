@@ -17,7 +17,7 @@ class ErrorWatcher:
         This method should be called once before using the ErrorWatcher.
         It can take the following keyword arguments:
         - root_dir: The root directory for saving screenshots (default is current working directory).
-        - screenshot_dir: The directory where screenshots will be saved (default is 'screenshots' in the root directory).
+        - screenshot_dir: The directory where screenshots will be saved (default is 'pages' in the root directory).
         - driver: The driver instance used for taking screenshots (default is None).
         """
         if cls._instance is None:
@@ -80,7 +80,7 @@ class ErrorWatcher:
 
     def __init__(self, **kwargs):
         self.root_dir = kwargs.get('root_dir', os.getcwd())
-        self.screenshot_dir = kwargs.get('screenshot_dir', os.path.join(self.root_dir, 'screenshots'))
+        self.screenshot_dir = kwargs.get('screenshot_dir', os.path.join(self.root_dir, 'pages'))
         if not os.path.exists(self.screenshot_dir):
             os.makedirs(self.screenshot_dir)
         self.driver = kwargs.get('driver', None)
@@ -116,4 +116,3 @@ class ErrorWatcher:
             # do not raise the exception here to avoid masking the original error
         finally:
             pass
-

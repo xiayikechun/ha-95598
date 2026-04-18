@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV SET_CONTAINER_TIMEZONE=true
 ENV CONTAINER_TIMEZONE=Asia/Shanghai
-ENV TZ=Asia/Shanghai 
+ENV TZ=Asia/Shanghai
 
 
 ARG TARGETARCH
@@ -12,8 +12,9 @@ ARG VERSION
 ENV VERSION=${VERSION}
 ENV PYTHON_IN_DOCKER='PYTHON_IN_DOCKER'
 
-COPY scripts/* /app/
-WORKDIR /app
+# Development-first image:
+# the whole repository is mounted by docker-compose for fast iteration, so we only install runtime dependencies here.
+WORKDIR /workspace/scripts
 
 RUN apt-get --allow-releaseinfo-change update \
     && apt-get install -y --no-install-recommends jq chromium chromium-driver fonts-noto-cjk tzdata \
@@ -25,8 +26,7 @@ RUN apt-get --allow-releaseinfo-change update \
 
 COPY ./requirements.txt /tmp/requirements.txt
 
-RUN mkdir /data \
-    && cd /tmp \
+RUN cd /tmp \
     && python3 -m pip install --upgrade pip \
     && PIP_ROOT_USER_ACTION=ignore pip install \
     --disable-pip-version-check \
