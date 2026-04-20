@@ -267,45 +267,48 @@ class DataFetcher:
             "daily": 4,
             "tou": 5,
             "persist": 6,
-            "complete": 7,
+            "billing": 7,
+            "complete": 8,
         }
         current_stage = (progress or {}).get("stage", "none")
         return stage_order.get(current_stage, 0) >= stage_order.get(stage, 0)
 
     def _save_page_snapshot(self, driver, target_path: Path) -> None:
-        """Prefer a full-page screenshot so debug captures match what we see better."""
-        try:
-            metrics = driver.execute_cdp_cmd("Page.getLayoutMetrics", {})
-            content_size = metrics.get("contentSize", {})
-            width = max(1280, int(content_size.get("width", 1280)))
-            height = max(720, int(content_size.get("height", 720)))
-            driver.execute_cdp_cmd(
-                "Emulation.setDeviceMetricsOverride",
-                {
-                    "mobile": False,
-                    "width": width,
-                    "height": height,
-                    "deviceScaleFactor": 1,
-                },
-            )
-            result = driver.execute_cdp_cmd(
-                "Page.captureScreenshot",
-                {
-                    "format": "png",
-                    "captureBeyondViewport": True,
-                    "fromSurface": True,
-                },
-            )
-            target_path.write_bytes(base64.b64decode(result["data"]))
-            logging.info("Saved full-page screenshot to %s", target_path)
-            return
-        except Exception as exc:
-            logging.warning("Full-page screenshot failed, fallback to viewport screenshot: %s", exc)
-        finally:
+        """Default to fast viewport screenshots; full-page capture is opt-in for explicit debugging."""
+        use_full_page = os.getenv("DEBUG_FULL_PAGE_SCREENSHOT", "false").lower() == "true"
+        if use_full_page:
             try:
-                driver.execute_cdp_cmd("Emulation.clearDeviceMetricsOverride", {})
-            except Exception:
-                pass
+                metrics = driver.execute_cdp_cmd("Page.getLayoutMetrics", {})
+                content_size = metrics.get("contentSize", {})
+                width = max(1280, int(content_size.get("width", 1280)))
+                height = max(720, int(content_size.get("height", 720)))
+                driver.execute_cdp_cmd(
+                    "Emulation.setDeviceMetricsOverride",
+                    {
+                        "mobile": False,
+                        "width": width,
+                        "height": height,
+                        "deviceScaleFactor": 1,
+                    },
+                )
+                result = driver.execute_cdp_cmd(
+                    "Page.captureScreenshot",
+                    {
+                        "format": "png",
+                        "captureBeyondViewport": True,
+                        "fromSurface": True,
+                    },
+                )
+                target_path.write_bytes(base64.b64decode(result["data"]))
+                logging.info("Saved full-page screenshot to %s", target_path)
+                return
+            except Exception as exc:
+                logging.warning("Full-page screenshot failed, fallback to viewport screenshot: %s", exc)
+            finally:
+                try:
+                    driver.execute_cdp_cmd("Emulation.clearDeviceMetricsOverride", {})
+                except Exception:
+                    pass
 
         driver.save_screenshot(str(target_path))
         logging.info("Saved viewport screenshot to %s", target_path)
@@ -389,6 +392,7 @@ class DataFetcher:
             chrome_options.add_argument(
                 "user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            chrome_options.set_capability("goog:loggingPrefs", {"performance": "ALL"})
 
             # 指定 chromium 和 chromedriver 的路径
             if 'PYTHON_IN_DOCKER' in os.environ:
@@ -686,7 +690,6 @@ class DataFetcher:
                     peak_usage=peak_usage,
                     tip_usage=tip_usage,
                 )
-                updator.update_progress_stage(user_id, "complete", fetch_date=self._progress_date())
 
                 self._step_sleep(driver, f"after_update_user_state_{user_id}")
             except Exception as e:
@@ -720,6 +723,256 @@ class DataFetcher:
         self._choose_current_userid(driver, userid_index)
         self._step_sleep(driver, f"after_choose_usage_user_{userid_index}")
 
+    def _open_bill_summary_page(self, driver):
+        driver.get(ELECTRIC_BILL_SUMMARY_URL)
+        self._log_page_state(driver, "after_open_bill_summary_url")
+        self._step_sleep(driver, "after_open_bill_summary_url")
+        WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+            EC.visibility_of_element_located((By.XPATH, "//div[contains(@class,'billContent_bill')]"))
+        )
+
+    def _get_bill_available_years(self, driver):
+        years = []
+        year_nodes = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+            EC.visibility_of_all_elements_located(
+                (By.XPATH, "//div[contains(@class,'billList_timeSelection')]//div[contains(@class,'content_year')]/span")
+            )
+        )
+        for option in year_nodes:
+            try:
+                years.append(int(option.text.strip().replace("年", "")))
+            except (TypeError, ValueError):
+                continue
+        return sorted(set(years), reverse=True)
+
+    def _select_bill_year(self, driver, target_year: int) -> bool:
+        target_year = int(target_year)
+        try:
+            active_year = driver.find_element(
+                By.XPATH,
+                "//div[contains(@class,'billList_timeSelection')]//div[contains(@class,'content_sleectYear')]/span",
+            ).text.strip()
+            if active_year == f"{target_year}年":
+                return True
+
+            option = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                EC.element_to_be_clickable(
+                    (
+                        By.XPATH,
+                        f"//div[contains(@class,'billList_timeSelection')]//div[contains(@class,'content_year')]/span[normalize-space()='{target_year}年']",
+                    )
+                )
+            )
+            driver.execute_script("arguments[0].click();", option)
+            self._step_sleep(driver, f"after_select_bill_year_{target_year}")
+            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                lambda d: d.find_element(
+                    By.XPATH,
+                    "//div[contains(@class,'billList_timeSelection')]//div[contains(@class,'content_sleectYear')]/span",
+                ).text.strip()
+                == f"{target_year}年"
+            )
+            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                EC.visibility_of_element_located((By.XPATH, "//div[contains(@class,'billContent_bill')]"))
+            )
+            return True
+        except Exception as exc:
+            logging.warning("Failed to switch bill year to %s: %s", target_year, exc)
+            return False
+
+    def _expand_bill_summary(self, driver):
+        for _ in range(6):
+            buttons = driver.find_elements(By.XPATH, "//div[contains(@class,'content_button')]//*[contains(text(),'查看更多')]")
+            if not buttons:
+                return
+            previous_count = len(driver.find_elements(By.XPATH, "//div[contains(@class,'billContent_bill')]"))
+            driver.execute_script("arguments[0].click();", buttons[0])
+            self._step_sleep(driver, "after_expand_bill_summary")
+            current_count = len(driver.find_elements(By.XPATH, "//div[contains(@class,'billContent_bill')]"))
+            if current_count <= previous_count:
+                return
+
+    def _parse_bill_month_key(self, bill_time_text: str):
+        match = re.search(r"(\d{4})/(\d{2})/\d{2}", str(bill_time_text).strip())
+        if not match:
+            return None
+        return f"{match.group(1)}-{match.group(2)}"
+
+    def _get_visible_bill_month_keys(self, driver):
+        month_keys = []
+        month_nodes = driver.find_elements(By.XPATH, "//div[contains(@class,'bill_time')]/span[1]")
+        for node in month_nodes:
+            month_key = self._parse_bill_month_key(node.text)
+            if month_key:
+                month_keys.append(month_key)
+        return month_keys
+
+    def _row_has_nonzero_tou(self, row):
+        if not row:
+            return False
+        return any(float(row.get(field, 0.0) or 0.0) > 0 for field in ("valley_usage", "flat_usage", "peak_usage", "tip_usage"))
+
+    def _monthly_tou_needs_sync(self, month_key: str) -> bool:
+        existing = self.db.get_period_row("monthly_usage", "month", month_key)
+        return not self._row_has_nonzero_tou(existing)
+
+    def _open_bill_detail_by_index(self, driver, bill_index: int):
+        month_rows = driver.find_elements(By.XPATH, "//div[contains(@class,'billList_content')]")
+        if bill_index >= len(month_rows):
+            return False
+        arrow = month_rows[bill_index].find_element(By.XPATH, ".//img[contains(@class,'back_right')]")
+        driver.execute_script("arguments[0].click();", arrow)
+        self._step_sleep(driver, f"after_open_bill_detail_{bill_index}")
+        WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+            EC.visibility_of_element_located((By.XPATH, "//div[contains(@class,'billInfo_cycle')]"))
+        )
+        return True
+
+    def _parse_monthly_bill_detail(self, driver):
+        try:
+            cycle_text = driver.find_element(By.XPATH, "//div[contains(@class,'billInfo_cycle')]").text
+            month_key = self._parse_bill_month_key(cycle_text)
+            if month_key is None:
+                return None
+
+            total_usage = None
+            try:
+                total_usage_text = driver.find_element(
+                    By.XPATH,
+                    "//span[contains(text(),'正向有功(总)')]/ancestor::div[contains(@class,'item_item')][1]/span[contains(@class,'thisReadPq')]",
+                ).text
+                total_usage = float(total_usage_text.strip())
+            except Exception:
+                total_usage = None
+
+            tou_values = {
+                "valley_usage": 0.0,
+                "flat_usage": 0.0,
+                "peak_usage": 0.0,
+                "tip_usage": 0.0,
+            }
+            tou_items = driver.find_elements(
+                By.XPATH,
+                "//div[contains(@class,'wrap_pvQtyJm')]//div[contains(@class,'right_top')]//div[contains(@class,'top_item')]",
+            )
+            for item in tou_items:
+                label = item.find_element(By.XPATH, ".//span[contains(@class,'name')]").text.strip()
+                value_text = item.find_element(By.XPATH, ".//div[contains(@class,'item_right')]/span").text.strip()
+                value = float(value_text or 0)
+                if "低谷" in label or "谷" in label:
+                    tou_values["valley_usage"] = value
+                elif "平" in label:
+                    tou_values["flat_usage"] = value
+                elif "峰" in label:
+                    tou_values["peak_usage"] = value
+                elif "尖" in label:
+                    tou_values["tip_usage"] = value
+
+            if total_usage is None:
+                total_usage = round(sum(tou_values.values()), 2)
+
+            total_charge = None
+            matched_charge_count = 0
+            charge_items = driver.find_elements(
+                By.XPATH,
+                "//div[contains(@class,'wrap_electricChargeJm')]//div[contains(@class,'prcGroup_amtGroup')]//div[contains(@class,'amt_item')]",
+            )
+            for item in charge_items:
+                spans = item.find_elements(By.XPATH, "./span")
+                if len(spans) < 4:
+                    continue
+                label = spans[0].text.strip()
+                amount_text = spans[3].text.strip()
+                amount = float(amount_text or 0)
+                if "峰" in label or "平" in label or "谷" in label or "尖" in label:
+                    total_charge = (total_charge or 0.0) + amount
+                    matched_charge_count += 1
+            if matched_charge_count:
+                total_charge = round(total_charge or 0.0, 2)
+
+            return {
+                "month": month_key,
+                "total_usage": total_usage,
+                "total_charge": total_charge,
+                **tou_values,
+            }
+        except Exception as exc:
+            logging.warning("Failed to parse monthly bill detail: %s", exc)
+            return None
+
+    def _sync_monthly_bill_tou(self, driver, user_id: str):
+        if self.db is None:
+            return []
+        if not self.db.connect_user_db(user_id):
+            return []
+        rows = []
+        touched_years = set()
+        try:
+            self._open_bill_summary_page(driver)
+            available_years = self._get_bill_available_years(driver)
+            current_year = datetime.now().year
+            current_month = datetime.now().month
+            target_years = [year for year in available_years if year == current_year]
+            if current_month <= 2 and (current_year - 1) in available_years:
+                target_years.append(current_year - 1)
+
+            for target_year in target_years:
+                if not self._select_bill_year(driver, target_year):
+                    continue
+
+                existing_year = self.db.get_period_row("yearly_usage", "year", str(target_year))
+                needs_deep_sync = not self._row_has_nonzero_tou(existing_year)
+
+                visible_months = self._get_visible_bill_month_keys(driver)
+                pending_months = [month_key for month_key in visible_months if self._monthly_tou_needs_sync(month_key)]
+
+                if needs_deep_sync:
+                    self._expand_bill_summary(driver)
+                    visible_months = self._get_visible_bill_month_keys(driver)
+                    pending_months = [month_key for month_key in visible_months if self._monthly_tou_needs_sync(month_key)]
+
+                if not pending_months:
+                    logging.info("Monthly bill TOU is already complete for visible months in %s.", target_year)
+                    continue
+
+                for bill_index, month_key in enumerate(visible_months):
+                    if month_key not in pending_months:
+                        continue
+                    if not self._open_bill_detail_by_index(driver, bill_index):
+                        continue
+                    detail = self._parse_monthly_bill_detail(driver)
+                    if detail is not None:
+                        rows.append(detail)
+                    driver.back()
+                    self._step_sleep(driver, f"after_return_bill_summary_{target_year}_{bill_index}")
+                    WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                        EC.visibility_of_element_located((By.XPATH, "//div[contains(@class,'billContent_bill')]"))
+                    )
+                    if needs_deep_sync:
+                        self._expand_bill_summary(driver)
+
+            for row in rows:
+                existing = self.db.get_period_row("monthly_usage", "month", row["month"]) or {}
+                self.db.insert_monthly_data(
+                    {
+                        "month": row["month"],
+                        "total_usage": row.get("total_usage") if row.get("total_usage") is not None else existing.get("total_usage", 0.0),
+                        "total_charge": row.get("total_charge") if row.get("total_charge") is not None else existing.get("total_charge"),
+                        "valley_usage": row.get("valley_usage", 0.0),
+                        "flat_usage": row.get("flat_usage", 0.0),
+                        "peak_usage": row.get("peak_usage", 0.0),
+                        "tip_usage": row.get("tip_usage", 0.0),
+                    }
+                )
+                touched_years.add(row["month"][:4])
+
+            for year in sorted(touched_years):
+                self.db.sync_yearly_from_monthly(year)
+        finally:
+            self.db.close_connect()
+
+        return rows
+
     def _select_usage_year(self, driver, target_year: int) -> bool:
         target_year = int(target_year)
         input_xpath = '//*[@id="pane-first"]/div[1]/div/div[1]/div/div/input'
@@ -736,36 +989,13 @@ class DataFetcher:
             )
             driver.execute_script("arguments[0].click();", option)
             self._step_sleep(driver, f"after_select_usage_year_{target_year}")
+            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                lambda d: (d.find_element(By.XPATH, input_xpath).get_attribute("value") or "").strip() == str(target_year)
+            )
             return True
         except Exception as exc:
             logging.warning("Failed to switch usage year to %s: %s", target_year, exc)
             return False
-
-    def _get_available_usage_years(self, driver):
-        input_xpath = '//*[@id="pane-first"]/div[1]/div/div[1]/div/div/input'
-        years = []
-        try:
-            self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-first']")
-            self._step_sleep(driver, "after_open_yearly_tab_for_available_years")
-            self._click_button(driver, By.XPATH, input_xpath)
-            self._step_sleep(driver, "after_open_usage_year_selector_for_available_years")
-            option_elements = driver.find_elements(
-                By.XPATH,
-                "//div[contains(@class,'el-select-dropdown')]//li//span",
-            )
-            for element in option_elements:
-                text = (element.text or "").strip()
-                if text.isdigit() and len(text) == 4:
-                    years.append(int(text))
-        except Exception as exc:
-            logging.warning("Failed to get available usage years: %s", exc)
-
-        unique_years = sorted(set(years))
-        if not unique_years:
-            current_year = datetime.now().year
-            unique_years = [current_year]
-        return unique_years
-
 
     def _get_all_data(self, driver, user_id, userid_index, updator: SensorUpdator):
         progress = updator.get_progress(user_id)
@@ -911,9 +1141,25 @@ class DataFetcher:
             )
             updator.save_partial_data(user_id, last_daily_charge=last_daily_charge)
             updator.update_progress_stage(user_id, "persist", fetch_date=self._progress_date())
+            progress = updator.get_progress(user_id)
         else:
             logging.info("db is None, we will not store the data to the database.")
 
+        if self.db is not None:
+            if self._has_completed_stage(progress, "billing"):
+                logging.info("Skip monthly billing TOU fetch for %s because today's progress already exists.", user_id)
+            else:
+                bill_rows = self._sync_monthly_bill_tou(driver, user_id)
+                if bill_rows:
+                    months = ", ".join(row["month"] for row in bill_rows)
+                    logging.info("Synced monthly bill TOU for %s: %s", user_id, months)
+                    updator.update_progress_stage(user_id, "billing", fetch_date=self._progress_date())
+                    progress = updator.get_progress(user_id)
+                else:
+                    logging.warning("No monthly bill TOU data was synced for %s", user_id)
+
+        if self.db is None or self._has_completed_stage(progress, "billing"):
+            updator.update_progress_stage(user_id, "complete", fetch_date=self._progress_date())
 
         if month_charge:
             month_charge = month_charge[-1]
@@ -1008,22 +1254,22 @@ class DataFetcher:
                 desired_year = datetime.now().year - 1
             if desired_year is not None and not self._select_usage_year(driver, desired_year):
                 return None, None
-            # wait for data displayed
-            target = driver.find_element(By.CLASS_NAME, "total")
-            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.visibility_of(target))
+            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                EC.visibility_of_element_located((By.XPATH, "//*[@id='pane-first']//ul[contains(@class,'total')]"))
+            )
         except Exception as e:
             logging.error(f"The yearly data get failed : {e}")
             return None, None
 
         # get data
         try:
-            yearly_usage = driver.find_element(By.XPATH, "//ul[@class='total']/li[1]/span").text
+            yearly_usage = driver.find_element(By.XPATH, "//*[@id='pane-first']//ul[contains(@class,'total')]/li[1]/span").text
         except Exception as e:
             logging.error(f"The yearly_usage data get failed : {e}")
             yearly_usage = None
 
         try:
-            yearly_charge = driver.find_element(By.XPATH, "//ul[@class='total']/li[2]/span").text
+            yearly_charge = driver.find_element(By.XPATH, "//*[@id='pane-first']//ul[contains(@class,'total')]/li[2]/span").text
         except Exception as e:
             logging.error(f"The yearly_charge data get failed : {e}")
             yearly_charge = None
@@ -1132,86 +1378,6 @@ class DataFetcher:
                 date.append(day)
         return date, usages
 
-    def _get_daily_period_label(self, driver):
-        patterns = [
-            "//*[@id='pane-second']//div[contains(@class,'el-date-editor')]//input",
-            "//*[@id='pane-second']//div[contains(@class,'date')]//input",
-            "//*[@id='pane-second']//div[contains(@class,'el-picker-panel')]//span",
-            "//*[@id='pane-second']//span[contains(text(),'年') or contains(text(),'-') or contains(text(),'/')]",
-        ]
-        for xpath in patterns:
-            try:
-                elements = driver.find_elements(By.XPATH, xpath)
-                for element in elements:
-                    text = (element.get_attribute("value") or element.text or "").strip()
-                    if re.search(r"\d{4}[-/年]\d{1,2}", text):
-                        return text
-            except Exception:
-                continue
-        return None
-
-    def _click_daily_month_nav(self, driver, direction: str) -> bool:
-        candidate_xpaths = {
-            "prev": [
-                "//*[@id='pane-second']//*[contains(@class,'el-icon-arrow-left')][1]",
-                "//*[@id='pane-second']//*[contains(@class,'prev')][1]",
-                "//*[@id='pane-second']//button[contains(@class,'prev')][1]",
-            ],
-            "next": [
-                "//*[@id='pane-second']//*[contains(@class,'el-icon-arrow-right')][1]",
-                "//*[@id='pane-second']//*[contains(@class,'next')][1]",
-                "//*[@id='pane-second']//button[contains(@class,'next')][1]",
-            ],
-        }
-        for xpath in candidate_xpaths.get(direction, []):
-            try:
-                element = WebDriverWait(driver, 2).until(
-                    EC.element_to_be_clickable((By.XPATH, xpath))
-                )
-                driver.execute_script("arguments[0].click();", element)
-                time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
-                return True
-            except Exception:
-                continue
-        return False
-
-    def _collect_recent_daily_history(self, driver, months=3):
-        """Best-effort collector for daily history views.
-
-        The SGCC daily page can show at least the current visible month block.
-        When month navigation controls are available, this method walks backward
-        through recent views and merges all visible rows.
-        """
-        if not self._set_daily_retention_days(driver, retention_days=30):
-            self._set_daily_retention_days(driver, retention_days=7)
-
-        all_rows = {}
-        seen_labels = set()
-
-        for _ in range(max(1, months)):
-            label = self._get_daily_period_label(driver)
-            if label and label in seen_labels:
-                break
-            if label:
-                seen_labels.add(label)
-
-            try:
-                dates, usages = self._extract_daily_usage_rows(driver)
-            except Exception as exc:
-                logging.warning("Failed to extract daily usage rows during history backfill: %s", exc)
-                break
-
-            if not dates:
-                break
-
-            for date, usage in zip(dates, usages):
-                all_rows[str(date).strip()] = float(usage)
-
-            if not self._click_daily_month_nav(driver, "prev"):
-                break
-
-        return sorted(all_rows.items(), key=lambda item: item[0])
-
     def _get_month_usage(self, driver, target_year=None):
         """获取每月用电量"""
 
@@ -1223,10 +1389,15 @@ class DataFetcher:
                 desired_year = datetime.now().year - 1
             if desired_year is not None and not self._select_usage_year(driver, desired_year):
                 return None, None, None
-            # wait for month displayed
-            target = driver.find_element(By.CLASS_NAME, "total")
-            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.visibility_of(target))
-            month_element = driver.find_element(By.XPATH, "//*[@id='pane-first']/div[1]/div[2]/div[2]/div/div[3]/table/tbody").text
+            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                EC.visibility_of_element_located(
+                    (By.XPATH, "//*[@id='pane-first']//div[contains(@class,'el-table__body-wrapper')]//table/tbody")
+                )
+            )
+            month_element = driver.find_element(
+                By.XPATH,
+                "//*[@id='pane-first']//div[contains(@class,'el-table__body-wrapper')]//table/tbody",
+            ).text
             month_element = month_element.split("\n")
             month_element = [x for x in month_element if x != "MAX"]
             if len(month_element) % 3 != 0:
@@ -1319,14 +1490,15 @@ class DataFetcher:
 
         if date:
             for index in range(len(date)):
+                existing_tou = self.db.get_daily_tou_values(date[index])
                 payload = {
                     'date': date[index],
                     'total_usage': float(usages[index]),
                     'total_charge': None,
-                    'valley_usage': 0,
-                    'flat_usage': 0,
-                    'peak_usage': 0,
-                    'tip_usage': 0,
+                    'valley_usage': existing_tou.get('valley_usage', 0.0),
+                    'flat_usage': existing_tou.get('flat_usage', 0.0),
+                    'peak_usage': existing_tou.get('peak_usage', 0.0),
+                    'tip_usage': existing_tou.get('tip_usage', 0.0),
                 }
                 if date[index] == last_daily_date:
                     payload.update(
@@ -1391,21 +1563,27 @@ class DataFetcher:
             reference_year = str(last_daily_date)[:4] if last_daily_date else datetime.now().strftime("%Y")
             for index in range(len(month)):
                 try:
+                    month_key = self._normalize_month_value(month[index], reference_year)
+                    existing_tou = self.db.get_period_tou_values("monthly_usage", "month", month_key)
                     self.db.insert_monthly_data(
                         {
-                            'month': self._normalize_month_value(month[index], reference_year),
+                            'month': month_key,
                             'total_usage': month_usage[index],
                             'total_charge': month_charge[index],
-                            'valley_usage': 0,
-                            'flat_usage': 0,
-                            'peak_usage': 0,
-                            'tip_usage': 0,
+                            'valley_usage': existing_tou.get('valley_usage', 0.0),
+                            'flat_usage': existing_tou.get('flat_usage', 0.0),
+                            'peak_usage': existing_tou.get('peak_usage', 0.0),
+                            'tip_usage': existing_tou.get('tip_usage', 0.0),
                         }
                     )
                 except Exception as e:
                     logging.debug(
                         f"The electricity consumption of {month[index]} failed to save to the database: {str(e)}"
                     )
+
+        current_month_key = str(last_daily_date)[:7] if last_daily_date else None
+        if current_month_key:
+            self.db.sync_monthly_from_daily(current_month_key)
 
         if yearly_usage is not None:
             year = None
@@ -1415,159 +1593,25 @@ class DataFetcher:
                 year = str(month[0]).strip()[:4]
             else:
                 year = datetime.now().strftime("%Y")
+            existing_tou = self.db.get_period_tou_values("yearly_usage", "year", year)
             self.db.insert_yearly_data(
                 {
                     'year': year,
                     'total_usage': yearly_usage,
                     'total_charge': yearly_charge,
-                    'valley_usage': 0,
-                    'flat_usage': 0,
-                    'peak_usage': 0,
-                    'tip_usage': 0,
+                    'valley_usage': existing_tou.get('valley_usage', 0.0),
+                    'flat_usage': existing_tou.get('flat_usage', 0.0),
+                    'peak_usage': existing_tou.get('peak_usage', 0.0),
+                    'tip_usage': existing_tou.get('tip_usage', 0.0),
                 }
             )
 
+        if current_month_key:
+            self.db.sync_yearly_from_monthly(current_month_key[:4])
+        elif month:
+            for month_value in month:
+                normalized_month = self._normalize_month_value(month_value, datetime.now().strftime("%Y"))
+                self.db.sync_yearly_from_monthly(normalized_month[:4])
+
         self.db.close_connect()
         return last_daily_charge
-
-    def backfill_history(self, start_year=None, end_year=None):
-        """One-off history backfill for daily/monthly/yearly data.
-
-        Monthly/yearly data is fetched per available usage year. Daily history is
-        collected from the recent daily views and will walk backward through up
-        to three visible month blocks when the page exposes month navigation.
-        """
-        if self.db is None:
-            raise RuntimeError("History backfill requires DB_TYPE=SQLITE.")
-
-        if start_year is not None:
-            start_year = int(start_year)
-        if end_year is not None:
-            end_year = int(end_year)
-
-        driver = self._get_webdriver()
-        ErrorWatcher.instance().set_driver(driver)
-        driver.maximize_window()
-        self._step_sleep(driver, "after_backfill_webdriver_init")
-        logging.info("Webdriver initialized for history backfill.")
-        updator = SensorUpdator()
-
-        try:
-            if not self._login(driver):
-                raise RuntimeError("login unsuccessed")
-
-            logging.info("Login successfully on %s", LOGIN_URL)
-            self._step_sleep(driver, "after_backfill_login_success")
-            user_id_list = self._get_user_ids(driver)
-            logging.info("History backfill user list: %s", user_id_list)
-
-            for userid_index, user_id in enumerate(user_id_list):
-                if user_id in self.IGNORE_USER_ID:
-                    logging.info("Skip ignored user id %s during history backfill", user_id)
-                    continue
-
-                self._open_usage_page_for_user(driver, userid_index)
-                available_years = self._get_available_usage_years(driver)
-                target_years = [
-                    year for year in available_years
-                    if (start_year is None or year >= start_year)
-                    and (end_year is None or year <= end_year)
-                ]
-                logging.info(
-                    "History backfill for user %s, available years=%s, target years=%s",
-                    user_id,
-                    available_years,
-                    target_years,
-                )
-
-                if not target_years:
-                    continue
-                if not self.db.connect_user_db(user_id):
-                    logging.warning("Skip history backfill for user %s because DB init failed", user_id)
-                    continue
-
-                try:
-                    history_progress = updator.get_history_backfill(user_id)
-                    completed_years = {str(year) for year in history_progress.get("completed_years", [])}
-
-                    if not history_progress.get("daily_backfill_done"):
-                        self._open_usage_page_for_user(driver, userid_index)
-                        recent_daily_rows = self._collect_recent_daily_history(driver, months=3)
-                        for date, usage in recent_daily_rows:
-                            self.db.insert_daily_data(
-                                {
-                                    'date': date,
-                                    'total_usage': usage,
-                                    'total_charge': None,
-                                    'valley_usage': 0,
-                                    'flat_usage': 0,
-                                    'peak_usage': 0,
-                                    'tip_usage': 0,
-                                }
-                            )
-                        updator.update_history_backfill(
-                            user_id,
-                            daily_backfill_done=True,
-                            daily_rows=len(recent_daily_rows),
-                        )
-                        logging.info(
-                            "History backfill collected %s daily rows for user %s",
-                            len(recent_daily_rows),
-                            user_id,
-                        )
-                    else:
-                        logging.info("Skip daily history backfill for user %s because it is already complete.", user_id)
-
-                    for year in target_years:
-                        if str(year) in completed_years:
-                            logging.info("Skip history backfill for user %s year %s because it is already complete.", user_id, year)
-                            continue
-
-                        self._open_usage_page_for_user(driver, userid_index)
-                        yearly_usage, yearly_charge = self._get_yearly_data(driver, target_year=year)
-                        month, month_usage, month_charge = self._get_month_usage(driver, target_year=year)
-
-                        if month:
-                            for index in range(len(month)):
-                                self.db.insert_monthly_data(
-                                    {
-                                        'month': self._normalize_month_value(month[index], str(year)),
-                                        'total_usage': month_usage[index],
-                                        'total_charge': month_charge[index],
-                                        'valley_usage': 0,
-                                        'flat_usage': 0,
-                                        'peak_usage': 0,
-                                        'tip_usage': 0,
-                                    }
-                                )
-
-                        if yearly_usage is not None:
-                            self.db.insert_yearly_data(
-                                {
-                                    'year': str(year),
-                                    'total_usage': yearly_usage,
-                                    'total_charge': yearly_charge,
-                                    'valley_usage': 0,
-                                    'flat_usage': 0,
-                                    'peak_usage': 0,
-                                    'tip_usage': 0,
-                                }
-                            )
-
-                        logging.info(
-                            "History backfill completed for user %s year %s: months=%s yearly_usage=%s yearly_charge=%s",
-                            user_id,
-                            year,
-                            len(month or []),
-                            yearly_usage,
-                            yearly_charge,
-                        )
-                        completed_years.add(str(year))
-                        updator.update_history_backfill(
-                            user_id,
-                            completed_years=sorted(completed_years),
-                        )
-                finally:
-                    self.db.close_connect()
-        finally:
-            driver.quit()

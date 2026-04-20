@@ -96,3 +96,51 @@ def test_sqlite_migrates_legacy_tables(tmp_path) -> None:
         conn.close()
     finally:
         os.environ.pop("DB_NAME", None)
+
+
+def test_sync_yearly_from_monthly_aggregates_tou(tmp_path) -> None:
+    db_path = tmp_path / "aggregate.db"
+    os.environ["DB_NAME"] = str(db_path)
+    db = SqliteDB()
+    try:
+        assert db.connect_user_db("test_user") is True
+        assert db.insert_monthly_data(
+            {
+                "month": "2026-02",
+                "total_usage": 100,
+                "total_charge": 43.63,
+                "valley_usage": 32,
+                "flat_usage": 33,
+                "peak_usage": 35,
+                "tip_usage": 0,
+            }
+        )
+        assert db.insert_monthly_data(
+            {
+                "month": "2026-03",
+                "total_usage": 146,
+                "total_charge": 64.17,
+                "valley_usage": 45,
+                "flat_usage": 47,
+                "peak_usage": 54,
+                "tip_usage": 0,
+            }
+        )
+        assert db.sync_yearly_from_monthly("2026") is True
+        db.close_connect()
+
+        conn = sqlite3.connect(db_path)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT user_id, year, total_usage, total_charge, valley_usage, flat_usage, peak_usage, tip_usage FROM yearly_usage WHERE user_id = ?",
+            ("test_user",),
+        )
+        row = cur.fetchone()
+        assert row[0] == "test_user"
+        assert row[1] == "2026"
+        assert row[2] == 246.0
+        assert round(row[3], 2) == 107.8
+        assert row[4:] == (77.0, 80.0, 89.0, 0.0)
+        conn.close()
+    finally:
+        os.environ.pop("DB_NAME", None)

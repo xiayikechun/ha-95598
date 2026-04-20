@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import sqlite3
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -12,13 +14,25 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
 class SensorUpdator:
-    FETCH_STAGES = ("none", "balance", "yearly", "monthly", "daily", "tou", "persist", "complete")
+    FETCH_STAGES = ("none", "balance", "yearly", "monthly", "daily", "tou", "persist", "billing", "complete")
 
     TOU_SENSOR_CONFIG = {
         "valley_usage": (VALLEY_USAGE_SENSOR_NAME, "mdi:weather-night"),
         "flat_usage": (FLAT_USAGE_SENSOR_NAME, "mdi:weather-sunset-up"),
         "peak_usage": (PEAK_USAGE_SENSOR_NAME, "mdi:chart-bell-curve"),
         "tip_usage": (TIP_USAGE_SENSOR_NAME, "mdi:chart-bell-curve-cumulative"),
+    }
+    MONTH_TOU_SENSOR_CONFIG = {
+        "valley_usage": (MONTH_VALLEY_USAGE_SENSOR_NAME, "mdi:weather-night"),
+        "flat_usage": (MONTH_FLAT_USAGE_SENSOR_NAME, "mdi:weather-sunset-up"),
+        "peak_usage": (MONTH_PEAK_USAGE_SENSOR_NAME, "mdi:chart-bell-curve"),
+        "tip_usage": (MONTH_TIP_USAGE_SENSOR_NAME, "mdi:chart-bell-curve-cumulative"),
+    }
+    YEARLY_TOU_SENSOR_CONFIG = {
+        "valley_usage": (YEARLY_VALLEY_USAGE_SENSOR_NAME, "mdi:weather-night"),
+        "flat_usage": (YEARLY_FLAT_USAGE_SENSOR_NAME, "mdi:weather-sunset-up"),
+        "peak_usage": (YEARLY_PEAK_USAGE_SENSOR_NAME, "mdi:chart-bell-curve"),
+        "tip_usage": (YEARLY_TIP_USAGE_SENSOR_NAME, "mdi:chart-bell-curve-cumulative"),
     }
 
     def __init__(self):
@@ -54,6 +68,38 @@ class SensorUpdator:
     def _mqtt_enabled(self) -> bool:
         return bool(self.mqtt_host)
 
+    def _on_mqtt_connect(self, client, userdata, flags, rc, properties=None):
+        self._mqtt_connected = rc == 0
+        if self._mqtt_connected:
+            logging.info("Connected to MQTT broker %s:%s", self.mqtt_host, self.mqtt_port)
+        else:
+            logging.warning("MQTT connection failed with rc=%s", rc)
+
+    def _on_mqtt_disconnect(self, client, userdata, rc, properties=None):
+        self._mqtt_connected = False
+        if rc != 0:
+            logging.warning("Disconnected from MQTT broker unexpectedly (rc=%s).", rc)
+
+    def _wait_for_mqtt_connection(self, timeout_seconds: float = 5.0) -> bool:
+        deadline = time.time() + timeout_seconds
+        while time.time() < deadline:
+            if self._mqtt_connected:
+                return True
+            time.sleep(0.1)
+        return self._mqtt_connected
+
+    def _connect_mqtt_client(self, client, reconnect: bool = False) -> bool:
+        try:
+            if reconnect:
+                client.reconnect()
+            else:
+                client.connect(self.mqtt_host, self.mqtt_port, keepalive=60)
+            return self._wait_for_mqtt_connection()
+        except Exception as exc:
+            self._mqtt_connected = False
+            logging.warning("Failed to %s MQTT broker %s:%s: %s", "reconnect to" if reconnect else "connect to", self.mqtt_host, self.mqtt_port, exc)
+            return False
+
     def _ensure_mqtt_client(self):
         if not self._mqtt_enabled():
             logging.info("MQTT_HOST is missing, skip MQTT publishing.")
@@ -61,13 +107,17 @@ class SensorUpdator:
 
         if self._mqtt_client is None:
             client = mqtt.Client(client_id=self.mqtt_client_id)
+            client.on_connect = self._on_mqtt_connect
+            client.on_disconnect = self._on_mqtt_disconnect
             if self.mqtt_username:
                 client.username_pw_set(self.mqtt_username, self.mqtt_password or None)
-            client.connect(self.mqtt_host, self.mqtt_port, keepalive=60)
             client.loop_start()
             self._mqtt_client = client
-            self._mqtt_connected = True
-            logging.info("Connected to MQTT broker %s:%s", self.mqtt_host, self.mqtt_port)
+            if not self._connect_mqtt_client(client):
+                return None
+        elif not self._mqtt_connected:
+            if not self._connect_mqtt_client(self._mqtt_client, reconnect=True):
+                return None
 
         return self._mqtt_client
 
@@ -81,6 +131,9 @@ class SensorUpdator:
             payload = json.dumps(payload, ensure_ascii=False)
         message = client.publish(topic, payload=payload, qos=self.mqtt_qos, retain=retain)
         message.wait_for_publish()
+        if message.rc != mqtt.MQTT_ERR_SUCCESS:
+            self._mqtt_connected = False
+            raise RuntimeError(f"Message publish failed: {mqtt.error_string(message.rc)}")
 
     def _sensor_object_id(self, sensor_name: str) -> str:
         return sensor_name.replace(".", "_")
@@ -170,6 +223,8 @@ class SensorUpdator:
             self.update_last_daily_usage(user_id, postfix, last_daily_date, last_daily_usage)
         if last_daily_charge is not None:
             self.update_last_daily_charge(user_id, postfix, last_daily_date, last_daily_charge)
+        self.update_total_data(user_id, postfix, usage=True)
+        self.update_total_data(user_id, postfix, usage=False)
         if yearly_usage is not None:
             self.update_yearly_data(user_id, postfix, yearly_usage, usage=True)
         if yearly_charge is not None:
@@ -179,11 +234,16 @@ class SensorUpdator:
         if month_charge is not None:
             self.update_month_data(user_id, postfix, month_charge)
         self.update_tou_data(user_id, postfix, last_daily_date, valley_usage, flat_usage, peak_usage, tip_usage)
+        self.update_period_tou_data(user_id, postfix)
 
         logging.info(f"User {user_id} state-refresh task run successfully!")
 
     def _get_cache_file(self):
         return str(ROOT_DIR / 'data' / 'sgcc_cache.json')
+
+    def _get_db_file(self):
+        db_name = os.getenv("DB_NAME", "homeassistant.db")
+        return str(ROOT_DIR / "data" / Path(db_name).name)
 
     def _load_cache(self):
         cache_file = self._get_cache_file()
@@ -217,7 +277,6 @@ class SensorUpdator:
 
         entry.setdefault("data", {})
         entry.setdefault("progress", {})
-        entry.setdefault("history_backfill", {})
         entry["progress"].setdefault("stage", "none")
         return entry
 
@@ -240,21 +299,6 @@ class SensorUpdator:
         data = self._load_cache()
         entry = self._ensure_user_cache_shape(data, user_id)
         return entry.get("progress", {})
-
-    def update_history_backfill(self, user_id: str, **fields):
-        data = self._load_cache()
-        entry = self._ensure_user_cache_shape(data, user_id)
-        entry["history_backfill"].update(fields)
-        entry["history_backfill"]["updated_at"] = datetime.now().isoformat()
-        self._save_cache(data)
-
-    def get_history_backfill(self, user_id: str):
-        data = self._load_cache()
-        entry = self._ensure_user_cache_shape(data, user_id)
-        history = entry.get("history_backfill", {})
-        history.setdefault("completed_years", [])
-        history.setdefault("daily_backfill_done", False)
-        return history
 
     def save_partial_data(self, user_id: str, **fields):
         data = self._load_cache()
@@ -469,6 +513,193 @@ class SensorUpdator:
         )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} kWh")
 
+    def _get_latest_period_tou_row(self, user_id: str, table_name: str, period_field: str):
+        db_file = self._get_db_file()
+        if not os.path.exists(db_file):
+            return None
+
+        conn = sqlite3.connect(db_file)
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                f"""
+                SELECT {period_field}, valley_usage, flat_usage, peak_usage, tip_usage
+                FROM {table_name}
+                WHERE user_id = ?
+                ORDER BY {period_field} DESC
+                LIMIT 1
+                """,
+                (user_id,),
+            )
+            return cur.fetchone()
+        except Exception as exc:
+            logging.warning("Failed to query %s TOU summary for %s: %s", table_name, user_id, exc)
+            return None
+        finally:
+            cur.close()
+            conn.close()
+
+    def _get_current_month_daily_summary(self, user_id: str):
+        db_file = self._get_db_file()
+        if not os.path.exists(db_file):
+            return None
+
+        current_month = datetime.now().strftime("%Y-%m")
+        conn = sqlite3.connect(db_file)
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT
+                    COALESCE(SUM(total_usage), 0),
+                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
+                    COALESCE(SUM(valley_usage), 0),
+                    COALESCE(SUM(flat_usage), 0),
+                    COALESCE(SUM(peak_usage), 0),
+                    COALESCE(SUM(tip_usage), 0),
+                    COUNT(*)
+                FROM daily_usage
+                WHERE user_id = ? AND substr(date, 1, 7) = ?
+                """,
+                (user_id, current_month),
+            )
+            row = cur.fetchone()
+            if row is None or row[6] == 0:
+                return None
+            return {
+                "period": current_month,
+                "usage": round(float(row[0] or 0.0), 2),
+                "charge": round(float(row[1] or 0.0), 2),
+                "valley_usage": round(float(row[2] or 0.0), 2),
+                "flat_usage": round(float(row[3] or 0.0), 2),
+                "peak_usage": round(float(row[4] or 0.0), 2),
+                "tip_usage": round(float(row[5] or 0.0), 2),
+            }
+        except Exception as exc:
+            logging.warning("Failed to query current month daily summary for %s: %s", user_id, exc)
+            return None
+        finally:
+            cur.close()
+            conn.close()
+
+    def _get_current_year_daily_summary(self, user_id: str):
+        db_file = self._get_db_file()
+        if not os.path.exists(db_file):
+            return None
+
+        current_year = datetime.now().strftime("%Y")
+        conn = sqlite3.connect(db_file)
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT
+                    COALESCE(SUM(total_usage), 0),
+                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
+                    COALESCE(SUM(valley_usage), 0),
+                    COALESCE(SUM(flat_usage), 0),
+                    COALESCE(SUM(peak_usage), 0),
+                    COALESCE(SUM(tip_usage), 0),
+                    COUNT(*)
+                FROM daily_usage
+                WHERE user_id = ? AND substr(date, 1, 4) = ?
+                """,
+                (user_id, current_year),
+            )
+            row = cur.fetchone()
+            if row is None or row[6] == 0:
+                return None
+            return {
+                "period": current_year,
+                "usage": round(float(row[0] or 0.0), 2),
+                "charge": round(float(row[1] or 0.0), 2),
+                "valley_usage": round(float(row[2] or 0.0), 2),
+                "flat_usage": round(float(row[3] or 0.0), 2),
+                "peak_usage": round(float(row[4] or 0.0), 2),
+                "tip_usage": round(float(row[5] or 0.0), 2),
+            }
+        except Exception as exc:
+            logging.warning("Failed to query current year daily summary for %s: %s", user_id, exc)
+            return None
+        finally:
+            cur.close()
+            conn.close()
+
+    def _get_total_monthly_summary(self, user_id: str):
+        db_file = self._get_db_file()
+        if not os.path.exists(db_file):
+            return None
+
+        conn = sqlite3.connect(db_file)
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT
+                    COALESCE(SUM(total_usage), 0),
+                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
+                    COUNT(*)
+                FROM monthly_usage
+                WHERE user_id = ?
+                """,
+                (user_id,),
+            )
+            row = cur.fetchone()
+            if row is None or row[2] == 0:
+                return None
+            return {
+                "usage": round(float(row[0] or 0.0), 2),
+                "charge": round(float(row[1] or 0.0), 2),
+            }
+        except Exception as exc:
+            logging.warning("Failed to query total monthly summary for %s: %s", user_id, exc)
+            return None
+        finally:
+            cur.close()
+            conn.close()
+
+    def _update_period_segment_usage(self, user_id: str, sensor_name: str, icon: str, period_value: str, sensor_state: float):
+        self._publish_sensor_state(
+            sensor_name,
+            user_id,
+            sensor_state,
+            unit="kWh",
+            icon=icon,
+            device_class="energy",
+            state_class="measurement",
+            extra_attributes={"period": period_value},
+        )
+        logging.info("Homeassistant sensor %s state updated: %s kWh (period=%s)", sensor_name, sensor_state, period_value)
+
+    def update_period_tou_data(self, user_id: str, postfix: str):
+        current_month_summary = self._get_current_month_daily_summary(user_id)
+        if current_month_summary is not None:
+            values = {
+                "valley_usage": current_month_summary["valley_usage"],
+                "flat_usage": current_month_summary["flat_usage"],
+                "peak_usage": current_month_summary["peak_usage"],
+                "tip_usage": current_month_summary["tip_usage"],
+            }
+            for key, value in values.items():
+                if value is None:
+                    continue
+                sensor_prefix, icon = self.MONTH_TOU_SENSOR_CONFIG[key]
+                self._update_period_segment_usage(user_id, sensor_prefix + postfix, icon, current_month_summary["period"], value)
+
+        current_year_summary = self._get_current_year_daily_summary(user_id)
+        if current_year_summary is not None:
+            values = {
+                "valley_usage": current_year_summary["valley_usage"],
+                "flat_usage": current_year_summary["flat_usage"],
+                "peak_usage": current_year_summary["peak_usage"],
+                "tip_usage": current_year_summary["tip_usage"],
+            }
+            for key, value in values.items():
+                if value is None:
+                    continue
+                sensor_prefix, icon = self.YEARLY_TOU_SENSOR_CONFIG[key]
+                self._update_period_segment_usage(user_id, sensor_prefix + postfix, icon, current_year_summary["period"], value)
+
     def update_balance(self, user_id: str, postfix: str, sensorState: float):
         sensorName = BALANCE_SENSOR_NAME + postfix
 
@@ -491,10 +722,12 @@ class SensorUpdator:
             if usage
             else MONTH_CHARGE_SENSOR_NAME + postfix
         )
-        current_date = datetime.now()
-        first_day_of_current_month = current_date.replace(day=1)
-        last_day_of_previous_month = first_day_of_current_month - timedelta(days=1)
-        last_reset = last_day_of_previous_month.strftime("%Y-%m")
+        current_month_summary = self._get_current_month_daily_summary(user_id)
+        if current_month_summary is not None:
+            sensorState = current_month_summary["usage" if usage else "charge"]
+            period = current_month_summary["period"]
+        else:
+            period = datetime.now().strftime("%Y-%m")
         self._publish_sensor_state(
             sensorName,
             user_id,
@@ -503,9 +736,9 @@ class SensorUpdator:
             icon="mdi:lightning-bolt" if usage else "mdi:cash",
             device_class="energy" if usage else "monetary",
             state_class="measurement",
-            extra_attributes={"last_reset": last_reset},
+            extra_attributes={"period": period},
         )
-        logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} {'kWh' if usage else 'CNY'}")
+        logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} {'kWh' if usage else 'CNY'} (period={period})")
 
     def update_yearly_data(self, user_id: str, postfix: str, sensorState: float, usage=False):
         sensorName = (
@@ -529,3 +762,30 @@ class SensorUpdator:
             extra_attributes={"last_reset": last_reset},
         )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} {'kWh' if usage else 'CNY'}")
+
+    def update_total_data(self, user_id: str, postfix: str, usage=False):
+        summary = self._get_total_monthly_summary(user_id)
+        if summary is None:
+            return
+
+        sensor_name = (
+            TOTAL_USAGE_SENSOR_NAME + postfix
+            if usage
+            else TOTAL_CHARGE_SENSOR_NAME + postfix
+        )
+        sensor_state = summary["usage" if usage else "charge"]
+        self._publish_sensor_state(
+            sensor_name,
+            user_id,
+            sensor_state,
+            unit="kWh" if usage else "CNY",
+            icon="mdi:home-lightning-bolt-outline" if usage else "mdi:cash-multiple",
+            device_class="energy" if usage else "monetary",
+            state_class="total_increasing",
+        )
+        logging.info(
+            "Homeassistant sensor %s state updated: %s %s",
+            sensor_name,
+            sensor_state,
+            "kWh" if usage else "CNY",
+        )

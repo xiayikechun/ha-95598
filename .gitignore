@@ -41,6 +41,7 @@ htmlcov/
 .tox/
 .nox/
 .hypothesis/
+.devcontainer
 
 # OS / temporary files
 .DS_Store

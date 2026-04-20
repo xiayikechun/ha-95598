@@ -188,6 +188,144 @@ class SqliteDB:
         finally:
             cursor.close()
 
+    def get_period_tou_values(self, table_name: str, period_key: str, period_value: str) -> dict[str, float]:
+        if self.connect is None or self.user_id is None:
+            logging.error("Database connection is not established.")
+            return {}
+
+        cursor = self.connect.cursor()
+        try:
+            cursor.execute(
+                f"""
+                SELECT valley_usage, flat_usage, peak_usage, tip_usage
+                FROM {table_name}
+                WHERE user_id = ? AND {period_key} = ?
+                """,
+                (self.user_id, str(period_value).strip()),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return {}
+            return {
+                "valley_usage": float(row[0] or 0.0),
+                "flat_usage": float(row[1] or 0.0),
+                "peak_usage": float(row[2] or 0.0),
+                "tip_usage": float(row[3] or 0.0),
+            }
+        finally:
+            cursor.close()
+
+    def get_daily_tou_values(self, date_text: str) -> dict[str, float]:
+        return self.get_period_tou_values(self.DAILY_TABLE, "date", date_text)
+
+    def get_period_row(self, table_name: str, period_key: str, period_value: str) -> dict[str, Optional[float]] | None:
+        if self.connect is None or self.user_id is None:
+            logging.error("Database connection is not established.")
+            return None
+
+        cursor = self.connect.cursor()
+        try:
+            cursor.execute(
+                f"""
+                SELECT total_usage, total_charge, valley_usage, flat_usage, peak_usage, tip_usage
+                FROM {table_name}
+                WHERE user_id = ? AND {period_key} = ?
+                """,
+                (self.user_id, str(period_value).strip()),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return None
+            return {
+                "total_usage": self._safe_float(row[0], default=None),
+                "total_charge": self._safe_float(row[1], default=None),
+                "valley_usage": self._safe_float(row[2], default=0.0),
+                "flat_usage": self._safe_float(row[3], default=0.0),
+                "peak_usage": self._safe_float(row[4], default=0.0),
+                "tip_usage": self._safe_float(row[5], default=0.0),
+            }
+        finally:
+            cursor.close()
+
+    def sync_yearly_from_monthly(self, year: str) -> bool:
+        if self.connect is None or self.user_id is None:
+            logging.error("Database connection is not established.")
+            return False
+
+        cursor = self.connect.cursor()
+        try:
+            cursor.execute(
+                f"""
+                SELECT
+                    COALESCE(SUM(total_usage), 0),
+                    COALESCE(SUM(total_charge), 0),
+                    COALESCE(SUM(valley_usage), 0),
+                    COALESCE(SUM(flat_usage), 0),
+                    COALESCE(SUM(peak_usage), 0),
+                    COALESCE(SUM(tip_usage), 0)
+                FROM {self.MONTHLY_TABLE}
+                WHERE user_id = ? AND substr(month, 1, 4) = ?
+                """,
+                (self.user_id, str(year).strip()),
+            )
+            monthly_sum = cursor.fetchone()
+            if monthly_sum is None:
+                return False
+
+            return self.insert_yearly_data(
+                {
+                    "year": year,
+                    "total_usage": self._safe_float(monthly_sum[0], default=0.0),
+                    "total_charge": self._safe_float(monthly_sum[1], default=0.0),
+                    "valley_usage": self._safe_float(monthly_sum[2], default=0.0),
+                    "flat_usage": self._safe_float(monthly_sum[3], default=0.0),
+                    "peak_usage": self._safe_float(monthly_sum[4], default=0.0),
+                    "tip_usage": self._safe_float(monthly_sum[5], default=0.0),
+                }
+            )
+        finally:
+            cursor.close()
+
+    def sync_monthly_from_daily(self, month: str) -> bool:
+        if self.connect is None or self.user_id is None:
+            logging.error("Database connection is not established.")
+            return False
+
+        cursor = self.connect.cursor()
+        try:
+            cursor.execute(
+                f"""
+                SELECT
+                    COALESCE(SUM(total_usage), 0),
+                    COALESCE(SUM(total_charge), 0),
+                    COALESCE(SUM(valley_usage), 0),
+                    COALESCE(SUM(flat_usage), 0),
+                    COALESCE(SUM(peak_usage), 0),
+                    COALESCE(SUM(tip_usage), 0),
+                    COUNT(*)
+                FROM {self.DAILY_TABLE}
+                WHERE user_id = ? AND substr(date, 1, 7) = ?
+                """,
+                (self.user_id, str(month).strip()),
+            )
+            daily_sum = cursor.fetchone()
+            if daily_sum is None or daily_sum[6] == 0:
+                return False
+
+            return self.insert_monthly_data(
+                {
+                    "month": month,
+                    "total_usage": self._safe_float(daily_sum[0], default=0.0),
+                    "total_charge": self._safe_float(daily_sum[1], default=0.0),
+                    "valley_usage": self._safe_float(daily_sum[2], default=0.0),
+                    "flat_usage": self._safe_float(daily_sum[3], default=0.0),
+                    "peak_usage": self._safe_float(daily_sum[4], default=0.0),
+                    "tip_usage": self._safe_float(daily_sum[5], default=0.0),
+                }
+            )
+        finally:
+            cursor.close()
+
     def _upsert_period_data(self, table_name: str, period_key: str, data: dict) -> bool:
         if self.connect is None or self.user_id is None:
             logging.error("Database connection is not established.")
