@@ -23,7 +23,7 @@ class _RequestsStub:
 requests_stub = _RequestsStub()
 sys.modules["requests"] = requests_stub
 
-from notifier import NoopNotifier, TelegramNotifier, build_notifier  # noqa: E402
+from scripts.support.notifier import NoopNotifier, TelegramNotifier, build_notifier  # noqa: E402
 
 
 def test_build_notifier_defaults_to_noop() -> None:

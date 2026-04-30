@@ -8,16 +8,18 @@ services:
     image: sgcc
 
     container_name: sgcc
-    network_mode: host
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       - SET_CONTAINER_TIMEZONE=true
       - CONTAINER_TIMEZONE=Asia/Shanghai
       # - LOG_LEVEL=DEBUG
     restart: unless-stopped
-    working_dir: /workspace/scripts
+    working_dir: /app
     volumes:
-      - .:/workspace
+      - ./data:/app/data
+      - ./config:/app/config:ro
     command: >-
       xvfb-run -a --server-args="-screen 0 1920x1080x24"
-      python3 main.py
+      python3 -m scripts.main
     init: true

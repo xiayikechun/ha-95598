@@ -4,33 +4,29 @@ import re
 import time
 import json
 
-import random
 import base64
 from datetime import datetime
 from datetime import timedelta
 from selenium import webdriver
-from selenium.webdriver import ActionChains
 from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
-from sensor_updater import SensorUpdater
-from error_watcher import ErrorWatcher
-from notifier import build_notifier
+from scripts.sensor_updater import SensorUpdater
+from scripts.support.error_watcher import ErrorWatcher
+from scripts.support.notifier import build_notifier
 from typing import Optional
-from page_tracer import PageTracer
-from session_manager import SessionManager
-from tencent_captcha import TencentCaptchaHandler
-from captcha_solver import SliderImageSolver
+from scripts.support.page_tracer import PageTracer
+from scripts.support.session_manager import SessionManager
+from scripts.captcha.tencent import TencentCaptchaHandler
 
-from const import BALANCE_URL, ELECTRIC_BILL_SUMMARY_URL, ELECTRIC_USAGE_URL, HOME_URL, LOGIN_URL
+from scripts.const import BALANCE_URL, ELECTRIC_BILL_SUMMARY_URL, ELECTRIC_USAGE_URL, HOME_URL, LOGIN_URL
 
 import numpy as np
 from io import BytesIO
 from pathlib import Path
 from PIL import Image
-from onnx import ONNX
-from tou_price import TimeOfUsePriceResolver
+from scripts.support.tou_price import TimeOfUsePriceResolver
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -46,7 +42,6 @@ class DataFetcher:
         self._password = password
         self.updater = updater
         self.notifier = build_notifier()
-        self.onnx = ONNX("./captcha.onnx")
 
         self.DRIVER_IMPLICITY_WAIT_TIME = int(os.getenv("DRIVER_IMPLICITY_WAIT_TIME", 60))
         self.RETRY_TIMES_LIMIT = int(os.getenv("RETRY_TIMES_LIMIT", 5))
@@ -68,13 +63,12 @@ class DataFetcher:
             step_sleep=self._step_sleep,
             confirm_login_success=self._confirm_login_success,
         )
-        self.slider_solver = SliderImageSolver(self.onnx)
         self._init_db()
 
     def _init_db(self):
         self.db_type = os.getenv("DB_TYPE", "None").lower()
         if self.db_type == 'sqlite':
-            from db import SqliteDB
+            from scripts.support.db import SqliteDB
             self.db = SqliteDB()
             logging.info("Using SQLite database to store data.")
         else:
@@ -137,213 +131,6 @@ class DataFetcher:
         click_element = driver.find_element(button_search_type, button_search_key)
         WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.element_to_be_clickable(click_element))
         driver.execute_script("arguments[0].click();", click_element)
-
-    def _sliding_track(self, driver, distance, slider_selector=".tencent-captcha-dy__slider-block"):
-        """Human-like sliding: accelerate → cruise → decelerate → micro-rebound."""
-        slider = driver.find_element(By.CSS_SELECTOR, slider_selector)
-        ActionChains(driver).click_and_hold(slider).perform()
-
-        moved = 0
-        accel_end = distance * 0.4
-        cruise_end = distance * 0.8
-
-        while moved < distance:
-            remaining = distance - moved
-            if moved < accel_end:
-                step = random.randint(8, 16)
-                delay = random.uniform(0.005, 0.02)
-            elif moved < cruise_end:
-                step = random.randint(4, 10)
-                delay = random.uniform(0.01, 0.03)
-            else:
-                step = random.randint(1, 4)
-                delay = random.uniform(0.02, 0.06)
-
-            step = min(step, remaining)
-            y_jitter = random.uniform(-1, 1)
-            ActionChains(driver).move_by_offset(xoffset=step, yoffset=y_jitter).perform()
-            moved += step
-            time.sleep(delay)
-
-        # micro-rebound before releasing
-        rebound = random.randint(1, 3)
-        ActionChains(driver).move_by_offset(xoffset=-rebound, yoffset=0).perform()
-        time.sleep(random.uniform(0.05, 0.15))
-        ActionChains(driver).release().perform()
-
-    @staticmethod
-    def _get_tencent_network_status(driver) -> str:
-        try:
-            return (
-                driver.execute_script(
-                    """
-                    const el = document.querySelector('.tencent-captcha-dy__network-status-text');
-                    return el ? (el.innerText || el.textContent || '').trim() : '';
-                    """
-                )
-                or ""
-            )
-        except Exception:
-            return ""
-
-    def _refresh_tencent_captcha(self, driver, reason: str) -> bool:
-        try:
-            refresh = WebDriverWait(driver, 3).until(
-                lambda d: d.execute_script(
-                    """
-                    return Array.from(document.querySelectorAll('.tencent-captcha-dy__footer-icon--refresh'))
-                      .find((el) => {
-                        const rect = el.getBoundingClientRect();
-                        const style = window.getComputedStyle(el);
-                        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-                      }) || null;
-                    """
-                )
-            )
-            driver.execute_script("arguments[0].click();", refresh)
-            logging.info("Refreshed Tencent captcha because %s.", reason)
-            self._step_sleep(driver, f"after_refresh_tencent_captcha_{reason}")
-            return True
-        except Exception as exc:
-            logging.warning("Failed to refresh Tencent captcha when %s: %s", reason, exc)
-            return False
-
-    def _get_slide_verify_canvas_payload(self, driver):
-        """Return the Tencent slide captcha background image and width when available."""
-        selectors = [
-            ".tencent-captcha-dy__verify-bg-img",
-            ".tencent-captcha-dy__verify-bg",
-            ".tencent-captcha-dy__image-area",
-            ".tencent-captcha-dy__body-wrap",
-            ".tencent-captcha-dy__verify-bg img",
-            ".tencent-captcha-dy__verify-bg canvas",
-        ]
-        try:
-            WebDriverWait(driver, min(self.DRIVER_IMPLICITY_WAIT_TIME, 8)).until(
-                lambda d: d.current_url != LOGIN_URL
-                or self.tencent_captcha.has_captcha(d)
-            )
-        except Exception:
-            pass
-        widget = self.tencent_captcha._get_visible_widget(driver)
-        if widget is None:
-            logging.info("Tencent slide payload capture skipped because no visible captcha widget was found.")
-            return None, None
-        for selector in selectors:
-            try:
-                element = self.tencent_captcha.get_visible_descendant(
-                    driver,
-                    [selector],
-                    min_width=60,
-                    min_height=40,
-                )
-                if not element:
-                    logging.info("Tencent slide selector %s not found in visible widget.", selector)
-                    continue
-                displayed = element.is_displayed()
-                rect = element.rect or {}
-                width = rect.get("width") or 0
-                height = rect.get("height") or 0
-                logging.info(
-                    "Tencent slide selector %s found in visible widget: displayed=%s rect=%s",
-                    selector,
-                    displayed,
-                    rect,
-                )
-                if not displayed or width < 40 or height < 40:
-                    logging.info(
-                        "Tencent slide selector %s skipped because visible size is invalid: width=%s height=%s",
-                        selector,
-                        width,
-                        height,
-                    )
-                    continue
-                image = self.tencent_captcha.capture_element_image(driver, element)
-                if not image or len(image) < 256:
-                    logging.info(
-                        "Tencent slide selector %s skipped because image bytes are too small: %s",
-                        selector,
-                        0 if not image else len(image),
-                    )
-                    continue
-                logging.info(
-                    "Tencent slide selector %s captured successfully: width=%s bytes=%s",
-                    selector,
-                    width,
-                    len(image),
-                )
-                return image, width
-            except Exception as exc:
-                logging.info("Tencent slide selector %s capture failed: %s", selector, exc)
-                continue
-        return None, None
-
-    def _solve_slide_captcha(self, driver, retry_times: int, slider_selector: str) -> bool:
-        if self._confirm_login_success(driver):
-            return True
-
-        try:
-            # 先确保滑块可见，再抓背景图进行距离识别
-            driver.find_element(By.CSS_SELECTOR, slider_selector)
-            network_status = self._get_tencent_network_status(driver)
-            if "RK001" in network_status or "超时" in network_status:
-                self._refresh_tencent_captcha(driver, "rk001")
-            im_info, canvas_width = self._get_slide_verify_canvas_payload(driver)
-        except Exception as exc:
-            if self._confirm_login_success(driver):
-                return True
-            logging.warning("Unexpected error while preparing Tencent slide CAPTCHA [%s]: %s", slider_selector, exc)
-            return False
-
-        if self._confirm_login_success(driver):
-            return True
-        if not im_info or not canvas_width:
-            self._refresh_tencent_captcha(driver, "missing_image")
-            logging.warning("Tencent slide CAPTCHA image is not available after login submit.")
-            return False
-
-        background_image = Image.open(BytesIO(im_info)).convert("RGB")
-        logging.info("Get Tencent slide captcha image successfully.\r")
-        result = self.slider_solver.solve_distance(background_image, canvas_width)
-        logging.info(
-            "Tencent CAPTCHA distance=%s, img_distance=%.3f, canvas_width=%s, scale=%.3f, sliding_scale=%.3f, scaled=%s\r",
-            result["distance"],
-            result["img_distance"],
-            canvas_width,
-            result["scale"],
-            result["sliding_scale"],
-            result["scaled_distance"],
-        )
-
-        self._sliding_track(driver, result["scaled_distance"], slider_selector=slider_selector)
-        self._step_sleep(driver, f"after_sliding_captcha_attempt_{retry_times}")
-
-        if self._confirm_login_success(driver):
-            return True
-
-        if driver.current_url == LOGIN_URL:
-            try:
-                error = self._get_error_message(driver, "//div[@class='errmsg-tip']//span")
-                network_status = self._get_tencent_network_status(driver)
-                if "RK001" in network_status or "超时" in network_status:
-                    logging.info("Tencent slide CAPTCHA is in network error state [%s].", network_status)
-                    self._refresh_tencent_captcha(driver, "post_slide_rk001")
-                    return False
-                if error:
-                    logging.info("Tencent slide CAPTCHA recognition failed [%s] and reloaded.\r", error)
-                else:
-                    logging.info("Tencent slide CAPTCHA recognition failed and reloaded.\r")
-
-                self._click_button(driver, By.CSS_SELECTOR, "button.el-button.el-button--primary")
-                self._step_sleep(driver, f"after_reload_login_attempt_{retry_times}")
-            except Exception:
-                logging.debug(
-                    "Tencent slide login failed, maybe caused by invalid captcha, %s retry times left.",
-                    self.RETRY_TIMES_LIMIT - retry_times,
-                )
-            return False
-
-        return True
 
     def _confirm_login_success(self, driver) -> bool:
         """Verify whether the browser has left the login page with a usable authenticated session."""
@@ -499,12 +286,6 @@ class DataFetcher:
                 self.tencent_captcha.capture_state(driver, "after_submit_password_login_tencent_captcha")
                 if captcha_info.get("mode") == "point_click" and self.tencent_captcha.solve_point_click_captcha(driver):
                     return True
-                if captcha_info.get("mode") == "slider":
-                    for retry_times in range(1, self.RETRY_TIMES_LIMIT + 1):
-                        if self._solve_slide_captcha(driver, retry_times, ".tencent-captcha-dy__slider-block"):
-                            return True
-                    logging.info("Tencent slider captcha solver did not complete login. Switch to QR-code login fallback.")
-                    return self._fallback_login(driver)
                 logging.info("Tencent captcha local solver did not complete login. Switch to QR-code login fallback.")
                 return self._fallback_login(driver)
             if self._confirm_login_success(driver):

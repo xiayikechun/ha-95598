@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 LOCAL_DATA_DIR = ROOT_DIR / "data"
 
 

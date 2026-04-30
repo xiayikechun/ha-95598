@@ -1,10 +1,6 @@
-# tests/conftest.py
 import sys
-import os
+from pathlib import Path
 
-# 获取项目根目录
-project_root = os.path.dirname(os.path.abspath(__file__))
-scripts_path = os.path.join(project_root, '..', 'scripts')
 
-# 将 scripts 目录加入 sys.path
-sys.path.insert(0, scripts_path)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))

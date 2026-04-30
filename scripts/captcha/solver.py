@@ -9,8 +9,8 @@ from PIL import Image
 """Reusable image-based captcha solvers.
 
 This module intentionally avoids SGCC- or Tencent-specific DOM logic.
-It only deals with image capture/cropping, point-click image matching,
-and slider distance estimation so it can be reused by other integrations.
+It only deals with image capture/cropping and point-click image matching
+so it can be reused by other integrations.
 """
 
 
@@ -491,30 +491,3 @@ class PointClickImageSolver:
         )
         return points
 
-
-class SliderImageSolver:
-    """Estimate slider distance from a background image using the ONNX model."""
-
-    def __init__(self, distance_model):
-        self._distance_model = distance_model
-
-    def solve_distance(
-        self,
-        background_image: Image.Image,
-        canvas_width: float,
-        model_input_width: float = 416.0,
-        slider_track_width: float = 410 - 40,
-        image_gap_track_width: float = 418 - 68,
-    ) -> dict:
-        distance = self._distance_model.get_distance(background_image)
-        scale = canvas_width / model_input_width
-        img_distance = distance * scale
-        sliding_scale = slider_track_width / image_gap_track_width
-        scaled_distance = round(img_distance * sliding_scale)
-        return {
-            "distance": distance,
-            "img_distance": img_distance,
-            "scale": scale,
-            "sliding_scale": sliding_scale,
-            "scaled_distance": scaled_distance,
-        }

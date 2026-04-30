@@ -9,10 +9,10 @@ from pathlib import Path
 
 import schedule
 
-from data_fetcher import DataFetcher
-from error_watcher import ErrorWatcher
-from sensor_updater import SensorUpdater
-from tou_price import TimeOfUsePriceResolver
+from scripts.data_fetcher import DataFetcher
+from scripts.sensor_updater import SensorUpdater
+from scripts.support.error_watcher import ErrorWatcher
+from scripts.support.tou_price import TimeOfUsePriceResolver
 
 
 LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"

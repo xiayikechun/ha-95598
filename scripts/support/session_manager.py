@@ -5,7 +5,7 @@ from pathlib import Path
 
 from selenium.webdriver.common.by import By
 
-from const import HOME_URL, LOGIN_URL
+from scripts.const import HOME_URL, LOGIN_URL
 
 
 class SessionManager:

@@ -2,7 +2,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from tou_price import TimeOfUsePriceResolver
+from scripts.support.tou_price import TimeOfUsePriceResolver
 
 
 ROOT = Path(__file__).resolve().parent.parent

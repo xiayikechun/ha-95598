@@ -1,6 +1,6 @@
 import json
 
-from tou_price import TimeOfUsePriceResolver
+from scripts.support.tou_price import TimeOfUsePriceResolver
 
 
 def test_resolve_tou_price_and_calculate_charge(tmp_path) -> None:

@@ -1,7 +1,7 @@
 import os
 import sqlite3
 
-from db import SqliteDB
+from scripts.support.db import SqliteDB
 
 
 def test_sqlite_three_table_schema(tmp_path) -> None:

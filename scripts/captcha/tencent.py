@@ -10,7 +10,7 @@ from selenium.webdriver import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
-from captcha_solver import PointClickImageSolver, capture_element_image
+from scripts.captcha.solver import PointClickImageSolver, capture_element_image
 
 
 class TencentCaptchaHandler:
@@ -114,31 +114,21 @@ class TencentCaptchaHandler:
                   textOf('.tencent-captcha__sub-title') ||
                   textOf('.tencent-captcha-dy__network-status-text') ||
                   '';
-                const hasSlider =
-                  exists('.tencent-captcha-dy__verify-slider-area') ||
-                  exists('.tencent-captcha-dy__slider-groove') ||
-                  exists('.tencent-captcha-dy__slider-block');
                 const hasPointClick =
                   /依次点击|顺序点击|点击下图|文字点选|请点击/i.test(prompt) ||
                   exists('.tencent-captcha-dy__click-type-wrap') ||
                   exists('.tencent-captcha-dy__click-word') ||
                   exists('.tencent-captcha-dy__point-area') ||
                   exists('.tencent-captcha-dy__word-content');
-                const sliderPrompt = /拖动|拼图|滑块/i.test(prompt);
 
                 let mode = 'unknown';
-                if (sliderPrompt || (hasSlider && !hasPointClick)) {
-                  mode = 'slider';
-                } else if (hasPointClick) {
+                if (hasPointClick) {
                   mode = 'point_click';
-                } else if (hasSlider) {
-                  mode = 'slider';
                 }
                 return {
                   mode,
                   prompt,
                   has_mask: exists('.tencent-captcha-dy__mask, .tencent-captcha__mask-layer'),
-                  has_slider: hasSlider,
                   has_point_area: exists('.tencent-captcha-dy__point-area, .tencent-captcha-dy__click-word'),
                   has_click_type_wrap: exists('.tencent-captcha-dy__click-type-wrap'),
                 };
@@ -158,8 +148,7 @@ class TencentCaptchaHandler:
                   '.tencent-captcha-dy__body-wrap',
                   '.tencent-captcha-dy__image-area',
                   '.tencent-captcha-dy__verify-bg',
-                  '.tencent-captcha-dy__verify-bg-img',
-                  '.tencent-captcha-dy__slider-block'
+                  '.tencent-captcha-dy__verify-bg-img'
                 ];
                 return selectors.map((selector) => {
                   const elements = Array.from(document.querySelectorAll(selector));

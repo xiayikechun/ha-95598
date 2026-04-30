@@ -9,26 +9,28 @@
 - 默认输出是 MQTT Discovery，默认本地存储是 SQLite
 - 它追求部署简单、流程稳定、可长期维护，不追求做成通用爬虫框架
 
-虽然项目本身定位是专用服务，但验证码求解部分做了独立分层：
+虽然项目本身定位是专用服务，但点选验证码求解部分做了独立分层：
 
-- `scripts/captcha_solver.py`：与站点无关的图像求解器
-- `scripts/tencent_captcha.py`：腾讯验证码页面适配层
+- `scripts/captcha/solver.py`：与站点无关的点选图像求解器
+- `scripts/captcha/tencent.py`：腾讯点选验证码页面适配层
 
-后续如果单独开源验证码求解能力，可以直接从这两层继续拆分。
+后续如果单独开源点选验证码求解能力，可以直接从这两层继续拆分。
 
 通知部分也做成了可插拔设计：
 
-- `scripts/notifier.py`：通知接口和实现工厂
+- `scripts/support/notifier.py`：通知接口和实现工厂
 - 默认 `NoopNotifier`
 - 可选 `TelegramNotifier`
 
-当前项目只保留一套运行方案：
+当前项目只保留一套浏览器运行方案：
 
-- Docker
 - `Xvfb + 非 headless Chromium`
 - Selenium
 
-不再保留多套浏览器方案、登录专项验证模式或其它实验分支。
+但运行方式分成两条明确路径：
+
+- 默认部署：镜像内置代码，只挂载 `data/` 和 `config/`
+- 本地开发：通过 `docker-compose.dev.yml` 挂载整个仓库
 
 ## 适用范围
 
@@ -114,7 +116,7 @@ SQLite 数据库位于 `data/homeassistant.db`，当前固定三张表：
 - `monthly_usage`: `(user_id, month)`
 - `yearly_usage`: `(user_id, year)`
 
-## 安装
+## 快速部署
 
 1. 克隆仓库
 
@@ -149,6 +151,9 @@ cp example.env .env
 - `LOGIN_FALLBACK='qrcode'`
 - `NOTIFIER=telegram`
 
+如果 MQTT Broker 跑在宿主机上，`example.env` 默认值 `host.docker.internal` 直接可用。
+如果 MQTT Broker 跑在其他容器或其他机器上，请改成对应主机名或 IP。
+
 3. 分时电价配置
 
 配置文件：
@@ -159,18 +164,34 @@ config/tou_price_config.json
 
 4. 运行
 
-当前 `docker-compose.yml` 固定使用：
+默认 `docker-compose.yml` 面向部署：
 
-- `xvfb-run`
-- 非 `headless` Chromium
-- 仓库目录挂载到容器内 `/workspace`
-
-改完 Python 代码后可直接重启；如果改了 `requirements.txt` 或 `Dockerfile-for-github-action`，需要重新 build。
+- 镜像内置代码
+- 只挂载 `data/` 和 `config/`
+- 改 Python 代码后需要重新 build
+- 改 `.env`、`config/` 或 `data/` 不需要重建镜像
 
 ```bash
-docker-compose up -d --build
-docker-compose logs -f sgcc
+docker compose up -d --build sgcc
+docker compose logs -f sgcc
 ```
+
+## 本地开发与调试
+
+开发模式使用 `docker-compose.dev.yml`：
+
+- 挂载整个仓库到容器内 `/app`
+- 改 Python 代码后只需要重启容器
+- 只有在 `requirements.txt` 或 `Dockerfile-for-github-action` 变更时才需要重建镜像
+
+启动开发模式：
+
+```bash
+docker compose -f docker-compose.dev.yml up -d --build sgcc
+docker compose -f docker-compose.dev.yml logs -f sgcc
+```
+
+开发模式适合调试验证码、页面抓取和数据库逻辑；默认部署模式更适合长期运行。
 
 ## MQTT 接入 Home Assistant
 
@@ -202,13 +223,13 @@ series:
 ## 数据库查看
 
 ```bash
-.venv/bin/python scripts/show_db.py
+.venv/bin/python -m scripts.show_db
 ```
 
 容器内查看：
 
 ```bash
-docker-compose run --rm sgcc python3 show_db.py
+docker compose run --rm sgcc python3 -m scripts.show_db
 ```
 
 直接查 SQLite：
@@ -221,10 +242,14 @@ sqlite3 data/homeassistant.db 'select * from daily_usage order by date desc limi
 ## 运行期文件
 
 ```text
-config/   静态配置，例如 tou_price_config.json
-data/     运行数据，例如 homeassistant.db、sgcc_cache.json、sgcc_session.json、pages/
-scripts/  业务代码
-tests/    测试
+config/             静态配置，例如 tou_price_config.json
+data/               运行数据，例如 homeassistant.db、sgcc_cache.json、sgcc_session.json、pages/
+scripts/main.py     服务入口
+scripts/data_fetcher.py
+scripts/sensor_updater.py
+scripts/captcha/    验证码求解与站点适配
+scripts/support/    通知、追踪、会话、数据库、分时电价等支撑模块
+tests/              测试
 ```
 
 其中：

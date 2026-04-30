@@ -1,0 +1,1 @@
+"""SGCC scraper service package."""
