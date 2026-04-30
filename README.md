@@ -139,6 +139,7 @@ cp example.env .env
 
 常用配置：
 
+- `IGNORE_USER_ID`（可选，忽略指定用电户号）
 - `DB_TYPE=SQLITE`
 - `DB_NAME=homeassistant.db`
 - `MQTT_HOST / MQTT_PORT`
@@ -152,7 +153,7 @@ cp example.env .env
 - `TRACE_RETENTION_DAYS`
 - `DEBUG_FULL_PAGE_SCREENSHOT=true`
 - `LOGIN_FALLBACK='qrcode'`
-- `NOTIFIER=telegram`
+- `NOTIFIER=none|telegram`
 
 如果 MQTT Broker 跑在宿主机上，`example.env` 默认值 `host.docker.internal` 直接可用。
 如果 MQTT Broker 跑在其他容器或其他机器上，请改成对应主机名或 IP。

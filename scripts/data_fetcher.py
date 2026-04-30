@@ -46,7 +46,7 @@ class DataFetcher:
         self.DRIVER_IMPLICITY_WAIT_TIME = int(os.getenv("DRIVER_IMPLICITY_WAIT_TIME", 60))
         self.RETRY_TIMES_LIMIT = int(os.getenv("RETRY_TIMES_LIMIT", 5))
         self.RETRY_WAIT_TIME_OFFSET_UNIT = int(os.getenv("RETRY_WAIT_TIME_OFFSET_UNIT", 5))
-        self.IGNORE_USER_ID = os.getenv("IGNORE_USER_ID", "xxxxx,xxxxx").split(",")
+        self.IGNORE_USER_ID = [user_id.strip() for user_id in os.getenv("IGNORE_USER_ID", "").split(",") if user_id.strip()]
         self.QR_CODE_LOGIN_WAIT_COUNT = int(os.getenv("QR_CODE_LOGIN_WAIT_COUNT", 7))
         self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT = int(os.getenv("QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT", 10))
         self.tou_price_resolver = TimeOfUsePriceResolver()
@@ -372,18 +372,11 @@ class DataFetcher:
                 session_restored = True
                 logging.info("Skip interactive login because a valid session was restored.")
             else:
-                if os.getenv("DEBUG_MODE", "false").lower() == "true":
-                    if self._login(driver,phone_code=True):
-                        logging.info("login successed !")
-                    else:
-                        logging.info("login unsuccessed !")
-                        raise Exception("login unsuccessed")
+                if self._login(driver):
+                    logging.info("login successed !")
                 else:
-                    if self._login(driver):
-                        logging.info("login successed !")
-                    else:
-                        logging.info("login unsuccessed !")
-                        raise Exception("login unsuccessed")
+                    logging.info("login unsuccessed !")
+                    raise Exception("login unsuccessed")
         except Exception as e:
             logging.error(
                 f"Webdriver quit abnormly, reason: {e}. {self.RETRY_TIMES_LIMIT} retry times left.")
@@ -1061,8 +1054,7 @@ class DataFetcher:
                 driver.get(LOGIN_URL)
                 self._log_page_state(driver, "after_reopen_login_for_user_ids")
                 self._step_sleep(driver, "after_reopen_login_for_user_ids")
-                debug_phone_code = os.getenv("DEBUG_MODE", "false").lower() == "true"
-                if not self._login(driver, phone_code=debug_phone_code):
+                if not self._login(driver):
                     raise RuntimeError("relogin failed after session expired")
                 self._step_sleep(driver, "after_relogin_for_user_ids")
 
@@ -1481,8 +1473,6 @@ class DataFetcher:
     @staticmethod
     def _get_daily_usage_window_days() -> int:
         raw_value = os.getenv("DAILY_USAGE_WINDOW_DAYS")
-        if raw_value is None:
-            raw_value = os.getenv("DATA_RETENTION_DAYS", "7")
         try:
             return int(raw_value)
         except Exception:
