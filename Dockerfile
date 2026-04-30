@@ -10,26 +10,42 @@ ENV TZ=Asia/Shanghai
 ARG TARGETARCH
 ARG VERSION
 ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+ARG APT_SCHEME=https
+ARG APT_FALLBACK_MIRROR=deb.debian.org
+ARG APT_FALLBACK_SCHEME=https
 ENV VERSION=${VERSION}
 ENV PYTHON_IN_DOCKER='PYTHON_IN_DOCKER'
 
 WORKDIR /app
 
-RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
-        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources && \
-        sed -i "s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
-    fi \
-    && if [ -f /etc/apt/sources.list ]; then \
-        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list && \
-        sed -i "s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list; \
-    fi \
-    && apt-get --allow-releaseinfo-change update \
-    && apt-get install -y --no-install-recommends chromium chromium-driver fonts-noto-cjk tzdata xauth xvfb \
-    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
-    && echo $TZ > /etc/timezone \
-    && dpkg-reconfigure --frontend noninteractive tzdata \
-    && rm -rf /var/lib/apt/lists/*  \
-    && apt-get clean
+RUN set -eux; \
+    rewrite_sources() { \
+        src="$1"; \
+        dst="$2"; \
+        if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+            sed -i "s|$src|$dst|g" /etc/apt/sources.list.d/debian.sources; \
+        fi; \
+        if [ -f /etc/apt/sources.list ]; then \
+            sed -i "s|$src|$dst|g" /etc/apt/sources.list; \
+        fi; \
+    }; \
+    primary_src="http://deb.debian.org"; \
+    primary_security_src="http://security.debian.org"; \
+    primary_dst="${APT_SCHEME}://${APT_MIRROR}"; \
+    fallback_dst="${APT_FALLBACK_SCHEME}://${APT_FALLBACK_MIRROR}"; \
+    rewrite_sources "$primary_src" "$primary_dst"; \
+    rewrite_sources "$primary_security_src" "$primary_dst"; \
+    if ! (apt-get --allow-releaseinfo-change update && apt-get install -y --no-install-recommends chromium chromium-driver fonts-noto-cjk tzdata xauth xvfb); then \
+        echo "Primary apt mirror failed, falling back to ${fallback_dst}" >&2; \
+        rewrite_sources "$primary_dst" "$fallback_dst"; \
+        apt-get --allow-releaseinfo-change update; \
+        apt-get install -y --no-install-recommends chromium chromium-driver fonts-noto-cjk tzdata xauth xvfb; \
+    fi; \
+    ln -snf /usr/share/zoneinfo/$TZ /etc/localtime; \
+    echo $TZ > /etc/timezone; \
+    dpkg-reconfigure --frontend noninteractive tzdata; \
+    rm -rf /var/lib/apt/lists/*; \
+    apt-get clean
 
 COPY requirements.txt /tmp/requirements.txt
 

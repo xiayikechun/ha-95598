@@ -182,6 +182,26 @@ docker compose up -d --build sgcc
 docker compose logs -f sgcc
 ```
 
+## GitHub 自动构建镜像
+
+仓库推送到 GitHub 后，会通过 GitHub Actions 自动构建并发布到 GitHub Container Registry（GHCR）。
+
+镜像地址格式：
+
+```text
+ghcr.io/<owner>/<repo>:latest
+ghcr.io/<owner>/<repo>:sha-<commit>
+ghcr.io/<owner>/<repo>:v1.0.0
+```
+
+拉取后只需要准备好 `.env`、`data/` 和 `config/`，然后直接运行：
+
+```bash
+docker compose up -d
+```
+
+默认构建仍然使用仓库里的 `Dockerfile`，镜像源保留为 `mirrors.tuna.tsinghua.edu.cn`。
+
 ## 本地开发与调试
 
 开发模式使用 `docker-compose.dev.yml`：
