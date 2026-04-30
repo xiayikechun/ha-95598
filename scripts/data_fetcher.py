@@ -14,7 +14,7 @@ from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
-from sensor_updator import SensorUpdator
+from sensor_updater import SensorUpdater
 from error_watcher import ErrorWatcher
 from typing import Optional
 from page_tracer import PageTracer
@@ -37,13 +37,13 @@ DATA_DIR = ROOT_DIR / "data"
 
 class DataFetcher:
 
-    def __init__(self, username: str, password: str, updator=None):
+    def __init__(self, username: str, password: str, updater=None):
         if 'PYTHON_IN_DOCKER' not in os.environ:
             import dotenv
             dotenv.load_dotenv(verbose=True)
         self._username = username
         self._password = password
-        self.updator = updator
+        self.updater = updater
         self.onnx = ONNX("./captcha.onnx")
 
         self.DRIVER_IMPLICITY_WAIT_TIME = int(os.getenv("DRIVER_IMPLICITY_WAIT_TIME", 60))
@@ -632,7 +632,7 @@ class DataFetcher:
 
         self._step_sleep(driver, "after_webdriver_init")
         logging.info("Webdriver initialized.")
-        updator = self.updator or SensorUpdator()
+        updater = self.updater or SensorUpdater()
 
         session_restored = False
         try:
@@ -673,7 +673,7 @@ class DataFetcher:
                     logging.info(f"The user ID {user_id} will be ignored in user_id_list")
                     continue
 
-                progress = updator.get_progress(user_id)
+                progress = updater.get_progress(user_id)
                 should_open_balance_page = not (
                     self._is_progress_current(progress)
                     and self._has_completed_stage(progress, "balance")
@@ -707,8 +707,8 @@ class DataFetcher:
                     flat_usage,
                     peak_usage,
                     tip_usage,
-                ) = self._get_all_data(driver, user_id, userid_index, updator)
-                updator.update_one_userid(
+                ) = self._get_all_data(driver, user_id, userid_index, updater)
+                updater.update_one_userid(
                     user_id=user_id,
                     balance=balance,
                     last_daily_date=last_daily_date,
@@ -1079,13 +1079,13 @@ class DataFetcher:
             logging.warning("Failed to switch usage year to %s: %s", target_year, exc)
             return False
 
-    def _get_all_data(self, driver, user_id, userid_index, updator: SensorUpdator):
-        progress = updator.get_progress(user_id)
-        cached = updator.get_cached_user_data(user_id)
+    def _get_all_data(self, driver, user_id, userid_index, updater: SensorUpdater):
+        progress = updater.get_progress(user_id)
+        cached = updater.get_cached_user_data(user_id)
         if not self._is_progress_current(progress):
-            updator.update_progress_stage(user_id, "none", fetch_date=self._progress_date())
-            progress = updator.get_progress(user_id)
-            cached = updator.get_cached_user_data(user_id)
+            updater.update_progress_stage(user_id, "none", fetch_date=self._progress_date())
+            progress = updater.get_progress(user_id)
+            cached = updater.get_cached_user_data(user_id)
 
         balance = cached.get("balance")
         if self._has_completed_stage(progress, "balance"):
@@ -1097,9 +1097,9 @@ class DataFetcher:
             else:
                 logging.info(
                     f"Get electricity charge balance for {user_id} successfully, balance is {balance} CNY.")
-                updator.save_partial_data(user_id, balance=balance)
-                updator.update_progress_stage(user_id, "balance", fetch_date=self._progress_date())
-                progress = updator.get_progress(user_id)
+                updater.save_partial_data(user_id, balance=balance)
+                updater.update_progress_stage(user_id, "balance", fetch_date=self._progress_date())
+                progress = updater.get_progress(user_id)
         #time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
         # swithc to electricity usage page
         driver.get(ELECTRIC_USAGE_URL)
@@ -1125,9 +1125,9 @@ class DataFetcher:
             else:
                 logging.info(
                     f"Get year power charge for {user_id} successfully, yealrly charge is {yearly_charge} CNY")
-            updator.save_partial_data(user_id, yearly_usage=yearly_usage, yearly_charge=yearly_charge)
-            updator.update_progress_stage(user_id, "yearly", fetch_date=self._progress_date())
-            progress = updator.get_progress(user_id)
+            updater.save_partial_data(user_id, yearly_usage=yearly_usage, yearly_charge=yearly_charge)
+            updater.update_progress_stage(user_id, "yearly", fetch_date=self._progress_date())
+            progress = updater.get_progress(user_id)
 
         # 按月获取数据
         month = None
@@ -1146,13 +1146,13 @@ class DataFetcher:
             else:
                 for m in range(len(month)):
                     logging.info(f"Get month power charge for {user_id} successfully, {month[m]} usage is {month_usage[m]} KWh, charge is {month_charge[m]} CNY.")
-                updator.save_partial_data(
+                updater.save_partial_data(
                     user_id,
                     month_usage=month_usage[-1] if month_usage else None,
                     month_charge=month_charge[-1] if month_charge else None,
                 )
-                updator.update_progress_stage(user_id, "monthly", fetch_date=self._progress_date())
-                progress = updator.get_progress(user_id)
+                updater.update_progress_stage(user_id, "monthly", fetch_date=self._progress_date())
+                progress = updater.get_progress(user_id)
         # get yesterday usage
         last_daily_date = cached.get("last_daily_date")
         last_daily_usage = cached.get("last_daily_usage")
@@ -1165,13 +1165,13 @@ class DataFetcher:
             else:
                 logging.info(
                     f"Get daily power consumption for {user_id} successfully, , {last_daily_date} usage is {last_daily_usage} kwh.")
-                updator.save_partial_data(
+                updater.save_partial_data(
                     user_id,
                     last_daily_date=last_daily_date,
                     last_daily_usage=last_daily_usage,
                 )
-                updator.update_progress_stage(user_id, "daily", fetch_date=self._progress_date())
-                progress = updator.get_progress(user_id)
+                updater.update_progress_stage(user_id, "daily", fetch_date=self._progress_date())
+                progress = updater.get_progress(user_id)
         valley_usage = cached.get("valley_usage")
         flat_usage = cached.get("flat_usage")
         peak_usage = cached.get("peak_usage")
@@ -1201,15 +1201,15 @@ class DataFetcher:
                 logging.info(
                     f"Get recent time-of-use power usage for {user_id} successfully, latest valley={valley_usage} KWh, flat={flat_usage} KWh, peak={peak_usage} KWh, tip={tip_usage} KWh, days={len(daily_tou_map)}."
                 )
-                updator.save_partial_data(
+                updater.save_partial_data(
                     user_id,
                     valley_usage=valley_usage,
                     flat_usage=flat_usage,
                     peak_usage=peak_usage,
                     tip_usage=tip_usage,
                 )
-                updator.update_progress_stage(user_id, "tou", fetch_date=self._progress_date())
-                progress = updator.get_progress(user_id)
+                updater.update_progress_stage(user_id, "tou", fetch_date=self._progress_date())
+                progress = updater.get_progress(user_id)
             else:
                 logging.error(f"Get latest time-of-use power usage for {user_id} failed, pass")
 
@@ -1239,9 +1239,9 @@ class DataFetcher:
                 tip_usage,
                 daily_tou_map,
             )
-            updator.save_partial_data(user_id, last_daily_charge=last_daily_charge)
-            updator.update_progress_stage(user_id, "persist", fetch_date=self._progress_date())
-            progress = updator.get_progress(user_id)
+            updater.save_partial_data(user_id, last_daily_charge=last_daily_charge)
+            updater.update_progress_stage(user_id, "persist", fetch_date=self._progress_date())
+            progress = updater.get_progress(user_id)
         else:
             logging.info("db is None, we will not store the data to the database.")
 
@@ -1258,11 +1258,11 @@ class DataFetcher:
                 else:
                     logging.warning("Monthly bill TOU check did not complete for %s", user_id)
                 if bill_verified:
-                    updator.update_progress_stage(user_id, "billing", fetch_date=self._progress_date())
-                    progress = updator.get_progress(user_id)
+                    updater.update_progress_stage(user_id, "billing", fetch_date=self._progress_date())
+                    progress = updater.get_progress(user_id)
 
         if self.db is None or self._has_completed_stage(progress, "billing"):
-            updator.update_progress_stage(user_id, "complete", fetch_date=self._progress_date())
+            updater.update_progress_stage(user_id, "complete", fetch_date=self._progress_date())
 
         if month_charge:
             month_charge = month_charge[-1]

@@ -38,7 +38,7 @@ from const import (
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
 
-class SensorUpdator:
+class SensorUpdater:
     FETCH_STAGES = ("none", "balance", "yearly", "monthly", "daily", "tou", "persist", "billing", "complete")
 
     TOU_SENSOR_CONFIG = {

@@ -2,13 +2,32 @@
 
 这个项目通过 Selenium 登录国家电网 `95598` 网站，抓取余额、年/月/日用电量、最新日电费和谷平峰尖分时数据，并通过 MQTT Discovery 接入 Home Assistant，同时将历史数据写入 SQLite。
 
+项目定位：
+
+- 它是一个长期运行的服务，不是 Python SDK
+- 它面向国家电网 `95598` 和 Home Assistant 用户
+- 默认输出是 MQTT Discovery，默认本地存储是 SQLite
+- 它追求部署简单、流程稳定、可长期维护，不追求做成通用爬虫框架
+
 当前项目只保留一套运行方案：
 
 - Docker
 - `Xvfb + 非 headless Chromium`
 - Selenium
 
-不再保留 Playwright 探针、登录专项验证模式或 headless 切换方案。
+不再保留多套浏览器方案、登录专项验证模式或其它实验分支。
+
+## 适用范围
+
+- 适用于国家电网 `95598`
+- 适合 Docker 独立部署
+- 适合通过 MQTT 接入 Home Assistant
+
+不适用的方向：
+
+- 通用电力平台 SDK
+- 通用验证码框架
+- 多后端适配中间层
 
 ## 功能
 
@@ -102,7 +121,8 @@ cp example.env .env
 - `PHONE_NUMBER`
 - `PASSWORD`
 - `MQTT_HOST`
-- `TG_BOT_TOKEN` / `TG_CHAT_ID`
+
+通知默认关闭。如果你只想先跑通核心流程，Telegram 可以先不配。
 
 常用配置：
 
@@ -113,6 +133,7 @@ cp example.env .env
 - `MQTT_STATE_PREFIX`
 - `RETRY_TIMES_LIMIT`
 - `RETRY_WAIT_TIME_OFFSET_UNIT`
+- `REPUBLISH_INTERVAL_MINUTES`
 - `DEBUG_FULL_PAGE_SCREENSHOT=true`
 - `LOGIN_FALLBACK='qrcode'`
 
@@ -142,6 +163,8 @@ docker-compose logs -f sgcc
 ## MQTT 接入 Home Assistant
 
 程序通过 MQTT Discovery 发布实体。只要 `.env` 中 MQTT 配置正确，Home Assistant 中的 MQTT 集成会自动发现实体。
+
+如果你暂时不接 Home Assistant，也可以只用 SQLite 和本地缓存验证抓取结果。
 
 ## 日用电图表
 
@@ -201,6 +224,8 @@ tests/    测试
 ## 通知
 
 余额提醒、二维码登录提醒、数据停更告警统一通过 Telegram 发送。
+
+通知默认关闭。只有在 `.env` 中显式设置 `PUSH_TYPE=TELEGRAM` 并填写 Telegram 凭据后才会启用。
 
 需要在 `.env` 中配置：
 

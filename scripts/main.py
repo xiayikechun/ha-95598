@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import random
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -10,11 +11,54 @@ import schedule
 
 from data_fetcher import DataFetcher
 from error_watcher import ErrorWatcher
-from sensor_updator import SensorUpdator
+from sensor_updater import SensorUpdater
 from tou_price import TimeOfUsePriceResolver
 
 
 LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    phone_number: str
+    password: str
+    job_start_time: str
+    job_times: int
+    log_level: str
+    version: str | None
+    retry_times_limit: int
+    republish_interval_minutes: int
+
+
+def load_runtime_config() -> RuntimeConfig:
+    phone_number = (os.getenv("PHONE_NUMBER") or "").strip()
+    password = (os.getenv("PASSWORD") or "").strip()
+    if not phone_number or not password:
+        raise ValueError("PHONE_NUMBER and PASSWORD must be configured")
+
+    return RuntimeConfig(
+        phone_number=phone_number,
+        password=password,
+        job_start_time=os.getenv("JOB_START_TIME", "07:00"),
+        job_times=int(os.getenv("JOB_TIMES", 2)),
+        log_level=os.getenv("LOG_LEVEL", "INFO"),
+        version=os.getenv("VERSION"),
+        retry_times_limit=int(os.getenv("RETRY_TIMES_LIMIT", 5)),
+        republish_interval_minutes=int(os.getenv("REPUBLISH_INTERVAL_MINUTES", 5)),
+    )
+
+
+def schedule_jobs(fetcher: DataFetcher, updater: SensorUpdater, config: RuntimeConfig) -> None:
+    base_time = datetime.strptime(config.job_start_time, "%H:%M")
+
+    for i in range(config.job_times):
+        random_delay_minutes = random.randint(-10, 10)
+        final_time = base_time + timedelta(hours=(24 / config.job_times) * i) + timedelta(minutes=random_delay_minutes)
+        run_time_str = final_time.strftime("%H:%M")
+        logging.info("Scheduled job will run at %s every day", run_time_str)
+        schedule.every().day.at(run_time_str).do(run_task, fetcher, config.retry_times_limit)
+
+    schedule.every(config.republish_interval_minutes).minutes.do(updater.republish)
 
 def main():
     if "PYTHON_IN_DOCKER" not in os.environ:
@@ -22,15 +66,8 @@ def main():
         dotenv.load_dotenv(verbose=True)
 
     try:
-        phone_number = os.getenv("PHONE_NUMBER")
-        password = os.getenv("PASSWORD")
-        job_start_time = os.getenv("JOB_START_TIME", "07:00")
-        job_times = int(os.getenv("JOB_TIMES", 2))
-        log_level = os.getenv("LOG_LEVEL", "INFO")
-        version = os.getenv("VERSION")
-        retry_times_limit = int(os.getenv("RETRY_TIMES_LIMIT", 5))
-
-        logger_init(log_level)
+        config = load_runtime_config()
+        logger_init(config.log_level)
         if "PYTHON_IN_DOCKER" in os.environ:
             logging.info("The current run uses the Docker environment.")
         else:
@@ -41,7 +78,7 @@ def main():
 
     logging.info(
         "The current repository version is %s, and the repository address is https://github.com/ARC-MX/sgcc_electricity_new.git",
-        version,
+        config.version,
     )
     current_datetime = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     logging.info("The current date is %s.", current_datetime)
@@ -52,26 +89,16 @@ def main():
     logging.info("Start init ErrorWatcher")
     ErrorWatcher.init(root_dir=error_root, screenshot_dir=screenshot_dir)
     logging.info("ErrorWatcher init done")
-    updator = SensorUpdator()
-    fetcher = DataFetcher(phone_number, password, updator=updator)
+    updater = SensorUpdater()
+    fetcher = DataFetcher(config.phone_number, config.password, updater=updater)
+    schedule_jobs(fetcher, updater, config)
 
-    base_time = datetime.strptime(job_start_time, "%H:%M")
-
-    for i in range(job_times):
-        random_delay_minutes = random.randint(-10, 10)
-        final_time = base_time + timedelta(hours=(24 / job_times) * i) + timedelta(minutes=random_delay_minutes)
-        run_time_str = final_time.strftime("%H:%M")
-        logging.info("Scheduled job will run at %s every day", run_time_str)
-        schedule.every().day.at(run_time_str).do(run_task, fetcher, retry_times_limit)
-
-    schedule.every(5).minutes.do(updator.republish)
-
-    republished = updator.republish()
-    if republished and updator.should_skip_startup_fetch():
+    republished = updater.republish()
+    if republished and updater.should_skip_startup_fetch():
         logging.info("Data restored from complete cache, skipping startup fetch to protect account.")
     else:
         logging.info("Cache is missing, stale, or incomplete. Fetching data from State Grid...")
-        run_task(fetcher, retry_times_limit)
+        run_task(fetcher, config.retry_times_limit)
 
     while True:
         schedule.run_pending()
