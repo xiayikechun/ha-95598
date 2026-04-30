@@ -7,6 +7,7 @@ from pathlib import Path
 
 import paho.mqtt.client as mqtt
 from scripts.support.cache_store import CacheStore
+from scripts.support.db import SqliteDB
 from scripts.support.notifier import build_notifier
 from scripts.support.sensor_catalog import TOU_DAILY_SENSORS, TOU_PERIOD_SENSORS, tou_detail_enabled
 from scripts.const import (
@@ -58,6 +59,7 @@ class SensorUpdater:
         self._mqtt_connected = False
         self.notifier = build_notifier()
         self.cache_store = CacheStore(ROOT_DIR / "data" / "sgcc_cache.json")
+        self.db = SqliteDB()
 
     def _device_payload(self, user_id: str):
         return {
@@ -261,6 +263,14 @@ class SensorUpdater:
     def get_cached_user_data(self, user_id: str):
         return self.cache_store.get_cached_user_data(user_id)
 
+    def _ensure_db(self, user_id: str):
+        if self.db is None:
+            return None
+        if self.db.connect is None or self.db.user_id != str(user_id).strip():
+            if not self.db.connect_user_db(user_id):
+                return None
+        return self.db
+
     def is_progress_complete(self, progress: dict) -> bool:
         return self.cache_store.is_progress_complete(progress)
 
@@ -455,24 +465,28 @@ class SensorUpdater:
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} kWh")
 
     def _get_current_month_daily_summary(self, user_id: str):
-        if self.db is None:
+        db = self._ensure_db(user_id)
+        if db is None:
             return None
-        return self.db.get_current_month_daily_summary()
+        return db.get_current_month_daily_summary()
 
     def _get_current_year_daily_summary(self, user_id: str):
-        if self.db is None:
+        db = self._ensure_db(user_id)
+        if db is None:
             return None
-        return self.db.get_current_year_daily_summary()
+        return db.get_current_year_daily_summary()
 
     def _get_total_monthly_summary(self, user_id: str):
-        if self.db is None:
+        db = self._ensure_db(user_id)
+        if db is None:
             return None
-        return self.db.get_total_monthly_summary()
+        return db.get_total_monthly_summary()
 
     def _get_recent_daily_history(self, user_id: str, days: int = 90):
-        if self.db is None:
+        db = self._ensure_db(user_id)
+        if db is None:
             return None
-        return self.db.get_recent_daily_history(days=days)
+        return db.get_recent_daily_history(days=days)
 
     def _update_period_segment_usage(self, user_id: str, sensor_name: str, icon: str, period_value: str, sensor_state: float):
         self._publish_sensor_state(
