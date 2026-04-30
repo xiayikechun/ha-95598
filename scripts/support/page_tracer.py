@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -13,10 +14,46 @@ class PageTracer:
 
     def __init__(self, trace_dir: Path):
         self.trace_dir = trace_dir
+        self._last_prune_day: str | None = None
 
     def ensure_trace_dir(self) -> Path:
         self.trace_dir.mkdir(parents=True, exist_ok=True)
+        self._prune_old_artifacts()
         return self.trace_dir
+
+    @staticmethod
+    def _trace_retention_days() -> int:
+        try:
+            return max(int(os.getenv("TRACE_RETENTION_DAYS", "7")), 0)
+        except Exception:
+            return 7
+
+    @staticmethod
+    def _detail_trace_enabled() -> bool:
+        return os.getenv("DEBUG_PAGE_TRACE_DETAIL", "false").lower() == "true"
+
+    def _prune_old_artifacts(self) -> None:
+        retention_days = self._trace_retention_days()
+        if retention_days <= 0:
+            return
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        if self._last_prune_day == today:
+            return
+
+        cutoff = datetime.now() - timedelta(days=retention_days)
+        try:
+            for path in self.trace_dir.rglob("*"):
+                if not path.is_file():
+                    continue
+                try:
+                    if datetime.fromtimestamp(path.stat().st_mtime) < cutoff:
+                        path.unlink(missing_ok=True)
+                except Exception:
+                    continue
+            self._last_prune_day = today
+        except Exception as exc:
+            logging.debug("Failed to prune page trace artifacts: %s", exc)
 
     @staticmethod
     def resolve_label(label: Optional[str] = None, caller_depth: int = 2) -> str:
@@ -32,6 +69,7 @@ class PageTracer:
         step_label = self.resolve_label(label)
         safe_label = re.sub(r"[^a-zA-Z0-9_.-]+", "_", step_label)[:80]
         base_path = self.ensure_trace_dir() / safe_label
+        detailed_trace = self._detail_trace_enabled()
 
         try:
             current_url = driver.current_url
@@ -41,10 +79,6 @@ class PageTracer:
             current_title = driver.title
         except Exception as exc:
             current_title = f"<failed to read title: {exc}>"
-        try:
-            page_source = driver.page_source or ""
-        except Exception as exc:
-            page_source = f"<failed to read page_source: {exc}>"
         try:
             debug_state = driver.execute_script(
                 """
@@ -78,14 +112,6 @@ class PageTracer:
         except Exception as exc:
             debug_state = {"failed_to_collect_debug_state": str(exc)}
         try:
-            browser_logs = driver.get_log("browser")
-        except Exception as exc:
-            browser_logs = [{"level": "ERROR", "message": f"<failed to read browser logs: {exc}>"}]
-        try:
-            performance_logs = driver.get_log("performance")[-50:]
-        except Exception as exc:
-            performance_logs = [{"message": f"<failed to read performance logs: {exc}>"}]
-        try:
             cookies = driver.get_cookies()
             cookie_summary = [
                 {
@@ -111,7 +137,6 @@ class PageTracer:
             storage_state = {"failed_to_collect_storage_state": str(exc)}
 
         logging.info("Page trace [%s] url=%s title=%s", step_label, current_url, current_title)
-        self._write_text(base_path.with_suffix(".html.txt"), f"step={step_label}\nurl={current_url}\ntitle={current_title}\n\n{page_source}", step_label, "HTML")
         self._write_text(
             base_path.with_suffix(".meta.txt"),
             "step={}\nurl={}\ntitle={}\n\n{}".format(
@@ -131,8 +156,27 @@ class PageTracer:
             step_label,
             "meta",
         )
-        self._write_text(base_path.with_suffix(".browser.log.txt"), json.dumps(browser_logs, ensure_ascii=False, indent=2), step_label, "browser")
-        self._write_text(base_path.with_suffix(".performance.log.txt"), json.dumps(performance_logs, ensure_ascii=False, indent=2), step_label, "performance")
+        if detailed_trace:
+            try:
+                page_source = driver.page_source or ""
+            except Exception as exc:
+                page_source = f"<failed to read page_source: {exc}>"
+            try:
+                browser_logs = driver.get_log("browser")
+            except Exception as exc:
+                browser_logs = [{"level": "ERROR", "message": f"<failed to read browser logs: {exc}>"}]
+            try:
+                performance_logs = driver.get_log("performance")[-50:]
+            except Exception as exc:
+                performance_logs = [{"message": f"<failed to read performance logs: {exc}>"}]
+            self._write_text(
+                base_path.with_suffix(".html.txt"),
+                f"step={step_label}\nurl={current_url}\ntitle={current_title}\n\n{page_source}",
+                step_label,
+                "HTML",
+            )
+            self._write_text(base_path.with_suffix(".browser.log.txt"), json.dumps(browser_logs, ensure_ascii=False, indent=2), step_label, "browser")
+            self._write_text(base_path.with_suffix(".performance.log.txt"), json.dumps(performance_logs, ensure_ascii=False, indent=2), step_label, "performance")
 
         try:
             self.save_page_snapshot(driver, base_path.with_suffix(".png"))

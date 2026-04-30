@@ -1,6 +1,7 @@
 import logging
 import os
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
@@ -30,7 +31,8 @@ class SqliteDB:
         try:
             self.user_id = self._normalize_user_id(user_id)
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-            self.connect = sqlite3.connect(self.db_path)
+            self.connect = sqlite3.connect(self.db_path, timeout=30)
+            self._configure_connection()
             self._create_schema()
             logging.info("SQLite database ready at %s for user %s", self.db_path, self.user_id)
             return True
@@ -107,6 +109,14 @@ class SqliteDB:
             f"CREATE INDEX IF NOT EXISTS idx_{self.YEARLY_TABLE}_user_year ON {self.YEARLY_TABLE}(user_id, year)"
         )
         self.connect.commit()
+
+    def _configure_connection(self) -> None:
+        assert self.connect is not None
+        self.connect.execute("PRAGMA journal_mode=WAL")
+        self.connect.execute("PRAGMA synchronous=NORMAL")
+        self.connect.execute("PRAGMA temp_store=MEMORY")
+        self.connect.execute("PRAGMA foreign_keys=ON")
+        self.connect.execute("PRAGMA busy_timeout=5000")
 
     def insert_daily_data(self, data: dict) -> bool:
         if self.connect is None or self.user_id is None:
@@ -237,6 +247,153 @@ class SqliteDB:
                 "flat_usage": self._safe_float(row[3], default=0.0),
                 "peak_usage": self._safe_float(row[4], default=0.0),
                 "tip_usage": self._safe_float(row[5], default=0.0),
+            }
+        finally:
+            cursor.close()
+
+    def get_current_month_daily_summary(self) -> dict[str, Optional[float]] | None:
+        if self.connect is None or self.user_id is None:
+            logging.error("Database connection is not established.")
+            return None
+
+        month = datetime.now().strftime("%Y-%m")
+        cursor = self.connect.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT
+                    COALESCE(SUM(total_usage), 0),
+                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
+                    COALESCE(SUM(valley_usage), 0),
+                    COALESCE(SUM(flat_usage), 0),
+                    COALESCE(SUM(peak_usage), 0),
+                    COALESCE(SUM(tip_usage), 0),
+                    COUNT(*)
+                FROM daily_usage
+                WHERE user_id = ? AND substr(date, 1, 7) = ?
+                """,
+                (self.user_id, month),
+            )
+            row = cursor.fetchone()
+            if row is None or row[6] == 0:
+                return None
+            return {
+                "period": month,
+                "usage": self._safe_float(row[0], default=0.0),
+                "charge": self._safe_float(row[1], default=0.0),
+                "valley_usage": self._safe_float(row[2], default=0.0),
+                "flat_usage": self._safe_float(row[3], default=0.0),
+                "peak_usage": self._safe_float(row[4], default=0.0),
+                "tip_usage": self._safe_float(row[5], default=0.0),
+            }
+        finally:
+            cursor.close()
+
+    def get_current_year_daily_summary(self) -> dict[str, Optional[float]] | None:
+        if self.connect is None or self.user_id is None:
+            logging.error("Database connection is not established.")
+            return None
+
+        year = datetime.now().strftime("%Y")
+        cursor = self.connect.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT
+                    COALESCE(SUM(total_usage), 0),
+                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
+                    COALESCE(SUM(valley_usage), 0),
+                    COALESCE(SUM(flat_usage), 0),
+                    COALESCE(SUM(peak_usage), 0),
+                    COALESCE(SUM(tip_usage), 0),
+                    COUNT(*)
+                FROM daily_usage
+                WHERE user_id = ? AND substr(date, 1, 4) = ?
+                """,
+                (self.user_id, year),
+            )
+            row = cursor.fetchone()
+            if row is None or row[6] == 0:
+                return None
+            return {
+                "period": year,
+                "usage": self._safe_float(row[0], default=0.0),
+                "charge": self._safe_float(row[1], default=0.0),
+                "valley_usage": self._safe_float(row[2], default=0.0),
+                "flat_usage": self._safe_float(row[3], default=0.0),
+                "peak_usage": self._safe_float(row[4], default=0.0),
+                "tip_usage": self._safe_float(row[5], default=0.0),
+            }
+        finally:
+            cursor.close()
+
+    def get_total_monthly_summary(self) -> dict[str, Optional[float]] | None:
+        if self.connect is None or self.user_id is None:
+            logging.error("Database connection is not established.")
+            return None
+
+        cursor = self.connect.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT
+                    COALESCE(SUM(total_usage), 0),
+                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
+                    COUNT(*)
+                FROM monthly_usage
+                WHERE user_id = ?
+                """,
+                (self.user_id,),
+            )
+            row = cursor.fetchone()
+            if row is None or row[2] == 0:
+                return None
+            return {
+                "usage": self._safe_float(row[0], default=0.0),
+                "charge": self._safe_float(row[1], default=0.0),
+            }
+        finally:
+            cursor.close()
+
+    def get_recent_daily_history(self, days: int = 90) -> dict[str, Any] | None:
+        if self.connect is None or self.user_id is None:
+            logging.error("Database connection is not established.")
+            return None
+
+        cursor = self.connect.cursor()
+        try:
+            cursor.execute(
+                """
+                SELECT date, total_usage, COALESCE(total_charge, 0), valley_usage, flat_usage, peak_usage, tip_usage
+                FROM daily_usage
+                WHERE user_id = ?
+                ORDER BY date DESC
+                LIMIT ?
+                """,
+                (self.user_id, days),
+            )
+            rows = cursor.fetchall()
+            if not rows:
+                return None
+            rows.reverse()
+            series = [
+                {
+                    "date": row[0],
+                    "usage": self._safe_float(row[1], default=0.0),
+                    "charge": self._safe_float(row[2], default=0.0),
+                    "valley_usage": self._safe_float(row[3], default=0.0),
+                    "flat_usage": self._safe_float(row[4], default=0.0),
+                    "peak_usage": self._safe_float(row[5], default=0.0),
+                    "tip_usage": self._safe_float(row[6], default=0.0),
+                }
+                for row in rows
+            ]
+            latest = series[-1]
+            return {
+                "state": latest["usage"],
+                "latest_date": latest["date"],
+                "series_days": len(series),
+                "series": series,
             }
         finally:
             cursor.close()

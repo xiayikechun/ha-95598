@@ -4,7 +4,6 @@ services:
       - .env
     build:
       context: .
-      dockerfile: Dockerfile-for-github-action
     image: sgcc
 
     container_name: sgcc

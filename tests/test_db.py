@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from datetime import datetime
 
 from scripts.support.db import SqliteDB
 
@@ -135,5 +136,67 @@ def test_sync_yearly_from_monthly_aggregates_tou(tmp_path) -> None:
         assert round(row[3], 2) == 107.8
         assert row[4:] == (77.0, 80.0, 89.0, 0.0)
         conn.close()
+    finally:
+        os.environ.pop("DB_NAME", None)
+
+
+def test_sqlite_summary_helpers(tmp_path) -> None:
+    db_path = tmp_path / "summary.db"
+    os.environ["DB_NAME"] = str(db_path)
+    db = SqliteDB()
+    today = datetime.now().strftime("%Y-%m-%d")
+    current_month = datetime.now().strftime("%Y-%m")
+    current_year = datetime.now().strftime("%Y")
+    try:
+        assert db.connect_user_db("test_user") is True
+        assert db.insert_daily_data(
+            {
+                "date": today,
+                "total_usage": 5.26,
+                "total_charge": 2.11,
+                "valley_usage": 1.0,
+                "flat_usage": 2.0,
+                "peak_usage": 2.26,
+                "tip_usage": 0.0,
+            }
+        ) is True
+        assert db.insert_monthly_data(
+            {
+                "month": current_month,
+                "total_usage": 146,
+                "total_charge": 64.17,
+                "valley_usage": 32,
+                "flat_usage": 33,
+                "peak_usage": 35,
+                "tip_usage": 0,
+            }
+        ) is True
+        assert db.insert_yearly_data(
+            {
+                "year": current_year,
+                "total_usage": 495,
+                "total_charge": 228.91,
+                "valley_usage": 77,
+                "flat_usage": 80,
+                "peak_usage": 89,
+                "tip_usage": 0,
+            }
+        ) is True
+
+        month_summary = db.get_current_month_daily_summary()
+        year_summary = db.get_current_year_daily_summary()
+        total_monthly_summary = db.get_total_monthly_summary()
+        history = db.get_recent_daily_history(days=30)
+
+        assert month_summary is not None
+        assert month_summary["period"] == current_month
+        assert month_summary["usage"] == 5.26
+        assert year_summary is not None
+        assert year_summary["period"] == current_year
+        assert year_summary["charge"] == 2.11
+        assert total_monthly_summary == {"usage": 146.0, "charge": 64.17}
+        assert history is not None
+        assert history["latest_date"] == today
+        assert history["series_days"] == 1
     finally:
         os.environ.pop("DB_NAME", None)

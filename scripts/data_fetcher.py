@@ -7,12 +7,12 @@ import json
 import base64
 from datetime import datetime
 from datetime import timedelta
-from selenium import webdriver
-from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
 from scripts.sensor_updater import SensorUpdater
+from scripts.support.browser_factory import create_chromium_driver
+from scripts.support.data_persister import DataPersister
 from scripts.support.error_watcher import ErrorWatcher
 from scripts.support.notifier import build_notifier
 from typing import Optional
@@ -64,6 +64,7 @@ class DataFetcher:
             confirm_login_success=self._confirm_login_success,
         )
         self._init_db()
+        self.data_persister = DataPersister(self.db, self.tou_price_resolver)
 
     def _init_db(self):
         self.db_type = os.getenv("DB_TYPE", "None").lower()
@@ -169,53 +170,7 @@ class DataFetcher:
         return "unknown"
 
     def _get_webdriver(self):
-        browser_window_size = os.getenv("BROWSER_WINDOW_SIZE", "1158,848")
-        browser_language = os.getenv("BROWSER_LANGUAGE", "zh-HK,zh,en-US,en,zh-CN")
-        browser_ua = os.getenv(
-            "BROWSER_USER_AGENT",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
-        )
-        browser_device_scale_factor = float(os.getenv("BROWSER_DEVICE_SCALE_FACTOR", "2"))
-        browser_language_primary = browser_language.split(",")[0]
-        chrome_options = webdriver.ChromeOptions()
-        chrome_options.add_argument("--no-sandbox")
-        chrome_options.add_argument("--disable-dev-shm-usage")
-        chrome_options.add_argument("--start-maximized")
-        chrome_options.add_argument(f"--window-size={browser_window_size}")
-        chrome_options.add_argument(f"--lang={browser_language_primary}")
-        chrome_options.add_argument("--disable-features=Translate")
-        chrome_options.add_argument(f"--force-device-scale-factor={browser_device_scale_factor}")
-        chrome_options.add_argument("--high-dpi-support=1")
-        chrome_options.add_argument("--password-store=basic")
-        chrome_options.add_argument("--use-mock-keychain")
-
-        chrome_options.add_argument("--disable-blink-features=AutomationControlled")
-        chrome_options.add_experimental_option("excludeSwitches", ["enable-automation"])
-        chrome_options.add_experimental_option("useAutomationExtension", False)
-        chrome_options.add_argument(f"user-agent={browser_ua}")
-        chrome_options.add_experimental_option(
-            "prefs",
-            {
-                "intl.accept_languages": browser_language,
-                "credentials_enable_service": False,
-                "profile.password_manager_enabled": False,
-            },
-        )
-        chrome_options.set_capability("goog:loggingPrefs", {"performance": "ALL", "browser": "ALL"})
-
-        if "PYTHON_IN_DOCKER" in os.environ:
-            chrome_options.binary_location = "/usr/bin/chromium"
-            service = ChromeService(executable_path="/usr/bin/chromedriver")
-        else:
-            service = ChromeService()
-
-        driver = webdriver.Chrome(
-            options=chrome_options,
-            service=service,
-        )
-        driver.implicitly_wait(self.DRIVER_IMPLICITY_WAIT_TIME)
-        return driver
+        return create_chromium_driver(self.DRIVER_IMPLICITY_WAIT_TIME)
 
     @ErrorWatcher.watch
     def _login(self, driver, phone_code = False):
@@ -1518,52 +1473,21 @@ class DataFetcher:
     # 增加获取每日用电量的函数
     def _get_daily_usage_data(self, driver):
         """储存指定天数的用电量"""
-        retention_days = int(os.getenv("DATA_RETENTION_DAYS", 7))  # 默认值为7天
+        retention_days = self._get_daily_usage_window_days()
         if not self._set_daily_retention_days(driver, retention_days=retention_days):
             return
         return self._extract_daily_usage_rows(driver)
 
-    def _normalize_month_value(self, raw_month, reference_year):
-        month_text = str(raw_month).strip()
-        full_match = re.search(r"(\d{4}-\d{2})", month_text)
-        if full_match:
-            return full_match.group(1)
-        month_match = re.search(r"(\d{1,2})", month_text)
-        if month_match and reference_year:
-            return f"{reference_year}-{int(month_match.group(1)):02d}"
-        return month_text
-
-    def _calculate_latest_daily_charge(
-        self,
-        last_daily_date,
-        valley_usage,
-        flat_usage,
-        peak_usage,
-        tip_usage,
-        month_usage_before,
-    ):
-        if last_daily_date is None:
-            return None
-        if all(value is None for value in (valley_usage, flat_usage, peak_usage, tip_usage)):
-            return None
-
-        daily_charge = self.tou_price_resolver.calculate_daily_charge(
-            last_daily_date,
-            valley_usage,
-            flat_usage,
-            peak_usage,
-            tip_usage,
-            month_usage_before,
-        )
-        if daily_charge is not None:
-            logging.info(
-                "Calculated daily TOU charge for %s: %.2f CNY",
-                last_daily_date,
-                daily_charge,
-            )
-        else:
-            logging.info("No matching TOU tariff config found for %s", last_daily_date)
-        return daily_charge
+    @staticmethod
+    def _get_daily_usage_window_days() -> int:
+        raw_value = os.getenv("DAILY_USAGE_WINDOW_DAYS")
+        if raw_value is None:
+            raw_value = os.getenv("DATA_RETENTION_DAYS", "7")
+        try:
+            return int(raw_value)
+        except Exception:
+            logging.warning("Invalid daily usage window value %r, fallback to 7.", raw_value)
+            return 7
 
     def _save_user_data(
         self,
@@ -1584,170 +1508,21 @@ class DataFetcher:
         tip_usage,
         daily_tou_map=None,
     ):
-        if not self.db.connect_user_db(user_id):
-            logging.info("The database creation failed and the data was not written correctly.")
-            return last_daily_charge
-
-        daily_tou_map = daily_tou_map or {}
-
-        if date:
-            for index in range(len(date)):
-                existing_tou = self.db.get_daily_tou_values(date[index])
-                row_tou = daily_tou_map.get(date[index], {})
-                payload = {
-                    'date': date[index],
-                    'total_usage': float(usages[index]),
-                    'total_charge': None,
-                    'valley_usage': row_tou.get('valley_usage', existing_tou.get('valley_usage', 0.0)),
-                    'flat_usage': row_tou.get('flat_usage', existing_tou.get('flat_usage', 0.0)),
-                    'peak_usage': row_tou.get('peak_usage', existing_tou.get('peak_usage', 0.0)),
-                    'tip_usage': row_tou.get('tip_usage', existing_tou.get('tip_usage', 0.0)),
-                }
-                if date[index] == last_daily_date:
-                    payload.update(
-                        {
-                            'total_charge': last_daily_charge,
-                            'valley_usage': valley_usage or 0,
-                            'flat_usage': flat_usage or 0,
-                            'peak_usage': peak_usage or 0,
-                            'tip_usage': tip_usage or 0,
-                        }
-                    )
-                try:
-                    self.db.insert_daily_data(payload)
-                    logging.info(
-                        f"The electricity consumption of {usages[index]}KWh on {date[index]} has been successfully deposited into the database"
-                    )
-                except Exception as e:
-                    logging.debug(
-                        f"The electricity consumption of {date[index]} failed to save to the database: {str(e)}"
-                    )
-        elif last_daily_date and last_daily_usage is not None:
-            self.db.insert_daily_data(
-                {
-                    'date': last_daily_date,
-                    'total_usage': last_daily_usage,
-                    'total_charge': last_daily_charge,
-                    'valley_usage': valley_usage or 0,
-                    'flat_usage': flat_usage or 0,
-                    'peak_usage': peak_usage or 0,
-                    'tip_usage': tip_usage or 0,
-                }
-            )
-
-        if daily_tou_map:
-            for row_date in sorted(daily_tou_map.keys()):
-                tou_values = daily_tou_map[row_date]
-                daily_row = self.db.get_period_row("daily_usage", "date", row_date)
-                if not daily_row or daily_row.get("total_usage") is None:
-                    continue
-                month_usage_before = self.db.get_month_total_usage_before(row_date)
-                row_charge = self.tou_price_resolver.calculate_daily_charge(
-                    row_date,
-                    tou_values.get("valley_usage"),
-                    tou_values.get("flat_usage"),
-                    tou_values.get("peak_usage"),
-                    tou_values.get("tip_usage"),
-                    month_usage_before,
-                )
-                self.db.insert_daily_data(
-                    {
-                        'date': row_date,
-                        'total_usage': daily_row["total_usage"],
-                        'total_charge': row_charge,
-                        'valley_usage': tou_values.get('valley_usage', 0.0),
-                        'flat_usage': tou_values.get('flat_usage', 0.0),
-                        'peak_usage': tou_values.get('peak_usage', 0.0),
-                        'tip_usage': tou_values.get('tip_usage', 0.0),
-                    }
-                )
-                if row_date == last_daily_date:
-                    last_daily_charge = row_charge
-                    valley_usage = tou_values.get('valley_usage', 0.0)
-                    flat_usage = tou_values.get('flat_usage', 0.0)
-                    peak_usage = tou_values.get('peak_usage', 0.0)
-                    tip_usage = tou_values.get('tip_usage', 0.0)
-        else:
-            month_usage_before = (
-                self.db.get_month_total_usage_before(last_daily_date)
-                if last_daily_date
-                else 0.0
-            )
-            last_daily_charge = self._calculate_latest_daily_charge(
-                last_daily_date,
-                valley_usage,
-                flat_usage,
-                peak_usage,
-                tip_usage,
-                month_usage_before,
-            )
-
-            if last_daily_date and last_daily_usage is not None and last_daily_charge is not None:
-                self.db.insert_daily_data(
-                    {
-                        'date': last_daily_date,
-                        'total_usage': last_daily_usage,
-                        'total_charge': last_daily_charge,
-                        'valley_usage': valley_usage or 0,
-                        'flat_usage': flat_usage or 0,
-                        'peak_usage': peak_usage or 0,
-                        'tip_usage': tip_usage or 0,
-                    }
-                )
-
-        if month:
-            reference_year = str(last_daily_date)[:4] if last_daily_date else datetime.now().strftime("%Y")
-            for index in range(len(month)):
-                try:
-                    month_key = self._normalize_month_value(month[index], reference_year)
-                    existing_tou = self.db.get_period_tou_values("monthly_usage", "month", month_key)
-                    self.db.insert_monthly_data(
-                        {
-                            'month': month_key,
-                            'total_usage': month_usage[index],
-                            'total_charge': month_charge[index],
-                            'valley_usage': existing_tou.get('valley_usage', 0.0),
-                            'flat_usage': existing_tou.get('flat_usage', 0.0),
-                            'peak_usage': existing_tou.get('peak_usage', 0.0),
-                            'tip_usage': existing_tou.get('tip_usage', 0.0),
-                        }
-                    )
-                except Exception as e:
-                    logging.debug(
-                        f"The electricity consumption of {month[index]} failed to save to the database: {str(e)}"
-                    )
-
-        current_month_key = str(last_daily_date)[:7] if last_daily_date else None
-        if current_month_key:
-            self.db.sync_monthly_from_daily(current_month_key)
-
-        if yearly_usage is not None:
-            year = None
-            if last_daily_date:
-                year = str(last_daily_date)[:4]
-            elif month:
-                year = str(month[0]).strip()[:4]
-            else:
-                year = datetime.now().strftime("%Y")
-            existing_tou = self.db.get_period_tou_values("yearly_usage", "year", year)
-            self.db.insert_yearly_data(
-                {
-                    'year': year,
-                    'total_usage': yearly_usage,
-                    'total_charge': yearly_charge,
-                    'valley_usage': existing_tou.get('valley_usage', 0.0),
-                    'flat_usage': existing_tou.get('flat_usage', 0.0),
-                    'peak_usage': existing_tou.get('peak_usage', 0.0),
-                    'tip_usage': existing_tou.get('tip_usage', 0.0),
-                }
-            )
-
-        if current_month_key:
-            self.db.sync_yearly_from_monthly(current_month_key[:4])
-        elif month:
-            for month_value in month:
-                normalized_month = self._normalize_month_value(month_value, datetime.now().strftime("%Y"))
-                self.db.sync_yearly_from_monthly(normalized_month[:4])
-
-        self.db.close_connect()
-        return last_daily_charge
+        return self.data_persister.save_user_data(
+            user_id,
+            last_daily_date,
+            last_daily_usage,
+            last_daily_charge,
+            date,
+            usages,
+            month,
+            month_usage,
+            month_charge,
+            yearly_charge,
+            yearly_usage,
+            valley_usage,
+            flat_usage,
+            peak_usage,
+            tip_usage,
+            daily_tou_map=daily_tou_map,
+        )

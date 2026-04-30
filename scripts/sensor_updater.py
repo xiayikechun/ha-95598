@@ -1,13 +1,14 @@
 import json
 import logging
 import os
-import sqlite3
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import paho.mqtt.client as mqtt
+from scripts.support.cache_store import CacheStore
 from scripts.support.notifier import build_notifier
+from scripts.support.sensor_catalog import TOU_DAILY_SENSORS, TOU_PERIOD_SENSORS, tou_detail_enabled
 from scripts.const import (
     BALANCE_SENSOR_NAME,
     BALANCE_UNIT,
@@ -42,25 +43,6 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 class SensorUpdater:
     FETCH_STAGES = ("none", "balance", "yearly", "monthly", "daily", "tou", "persist", "billing", "complete")
 
-    TOU_SENSOR_CONFIG = {
-        "valley_usage": (VALLEY_USAGE_SENSOR_NAME, "mdi:weather-night"),
-        "flat_usage": (FLAT_USAGE_SENSOR_NAME, "mdi:weather-sunset-up"),
-        "peak_usage": (PEAK_USAGE_SENSOR_NAME, "mdi:chart-bell-curve"),
-        "tip_usage": (TIP_USAGE_SENSOR_NAME, "mdi:chart-bell-curve-cumulative"),
-    }
-    MONTH_TOU_SENSOR_CONFIG = {
-        "valley_usage": (MONTH_VALLEY_USAGE_SENSOR_NAME, "mdi:weather-night"),
-        "flat_usage": (MONTH_FLAT_USAGE_SENSOR_NAME, "mdi:weather-sunset-up"),
-        "peak_usage": (MONTH_PEAK_USAGE_SENSOR_NAME, "mdi:chart-bell-curve"),
-        "tip_usage": (MONTH_TIP_USAGE_SENSOR_NAME, "mdi:chart-bell-curve-cumulative"),
-    }
-    YEARLY_TOU_SENSOR_CONFIG = {
-        "valley_usage": (YEARLY_VALLEY_USAGE_SENSOR_NAME, "mdi:weather-night"),
-        "flat_usage": (YEARLY_FLAT_USAGE_SENSOR_NAME, "mdi:weather-sunset-up"),
-        "peak_usage": (YEARLY_PEAK_USAGE_SENSOR_NAME, "mdi:chart-bell-curve"),
-        "tip_usage": (YEARLY_TIP_USAGE_SENSOR_NAME, "mdi:chart-bell-curve-cumulative"),
-    }
-
     def __init__(self):
         self.mqtt_host = os.getenv("MQTT_HOST", "").strip()
         self.mqtt_port = int(os.getenv("MQTT_PORT", 1883))
@@ -71,9 +53,11 @@ class SensorUpdater:
         self.state_prefix = os.getenv("MQTT_STATE_PREFIX", "sgcc_electricity").strip("/") or "sgcc_electricity"
         self.mqtt_qos = int(os.getenv("MQTT_QOS", 1))
         self.mqtt_retain = os.getenv("MQTT_RETAIN", "true").lower() == "true"
+        self.publish_tou_detail_sensors = tou_detail_enabled()
         self._mqtt_client = None
         self._mqtt_connected = False
         self.notifier = build_notifier()
+        self.cache_store = CacheStore(ROOT_DIR / "data" / "sgcc_cache.json")
 
     def _device_payload(self, user_id: str):
         return {
@@ -249,131 +233,39 @@ class SensorUpdater:
             self.update_month_data(user_id, postfix, month_usage, usage=True)
         if month_charge is not None:
             self.update_month_data(user_id, postfix, month_charge)
-        self.update_tou_data(user_id, postfix, last_daily_date, valley_usage, flat_usage, peak_usage, tip_usage)
-        self.update_period_tou_data(user_id, postfix)
+        if self.publish_tou_detail_sensors:
+            self.update_tou_data(user_id, postfix, last_daily_date, valley_usage, flat_usage, peak_usage, tip_usage)
+            self.update_period_tou_data(user_id, postfix)
 
         logging.info(f"User {user_id} state-refresh task run successfully!")
 
     def _get_cache_file(self):
-        return str(ROOT_DIR / 'data' / 'sgcc_cache.json')
+        return str(self.cache_store.cache_file)
 
     def _get_db_file(self):
         db_name = os.getenv("DB_NAME", "homeassistant.db")
         return str(ROOT_DIR / "data" / Path(db_name).name)
 
-    def _load_cache(self):
-        cache_file = self._get_cache_file()
-        if not os.path.exists(cache_file):
-            return {}
-        try:
-            with open(cache_file, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception as e:
-            logging.warning(f"Failed to load cache file: {e}")
-            return {}
-
-    def _save_cache(self, data):
-        cache_file = self._get_cache_file()
-        abs_cache_file = os.path.abspath(cache_file)
-        try:
-            Path(cache_file).parent.mkdir(parents=True, exist_ok=True)
-            temp_path = Path(cache_file).with_suffix(".tmp")
-            with open(temp_path, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
-            os.replace(temp_path, cache_file)
-            logging.debug(f"Saved data to cache file: {abs_cache_file}")
-        except Exception as e:
-            logging.error(f"Failed to save cache file {abs_cache_file}: {e}")
-
-    def _ensure_user_cache_shape(self, data, user_id):
-        entry = data.get(user_id)
-        if not isinstance(entry, dict):
-            entry = {}
-            data[user_id] = entry
-
-        entry.setdefault("data", {})
-        entry.setdefault("progress", {})
-        entry["progress"].setdefault("stage", "none")
-        return entry
-
     def update_progress(self, user_id: str, **progress_fields):
-        data = self._load_cache()
-        entry = self._ensure_user_cache_shape(data, user_id)
-        entry["progress"].update(progress_fields)
-        entry["progress"]["updated_at"] = datetime.now().isoformat()
-        self._save_cache(data)
+        self.cache_store.update_progress(user_id, **progress_fields)
 
     def update_progress_stage(self, user_id: str, stage: str, fetch_date: str = None):
-        if stage not in self.FETCH_STAGES:
-            raise ValueError(f"Unsupported fetch stage: {stage}")
-        fields = {"stage": stage}
-        if fetch_date is not None:
-            fields["fetch_date"] = fetch_date
-        self.update_progress(user_id, **fields)
+        self.cache_store.update_progress_stage(user_id, stage, fetch_date=fetch_date)
 
     def get_progress(self, user_id: str):
-        data = self._load_cache()
-        entry = self._ensure_user_cache_shape(data, user_id)
-        return entry.get("progress", {})
+        return self.cache_store.get_progress(user_id)
 
     def save_partial_data(self, user_id: str, **fields):
-        data = self._load_cache()
-        entry = self._ensure_user_cache_shape(data, user_id)
-        current = entry.get("data", {})
-        current.update(fields)
-        current["timestamp"] = datetime.now().isoformat()
-        entry["data"] = current
-        self._save_cache(data)
+        self.cache_store.save_partial_data(user_id, **fields)
 
     def get_cached_user_data(self, user_id: str):
-        data = self._load_cache()
-        entry = self._ensure_user_cache_shape(data, user_id)
-        return entry.get("data", {})
+        return self.cache_store.get_cached_user_data(user_id)
 
     def is_progress_complete(self, progress: dict) -> bool:
-        return isinstance(progress, dict) and progress.get("stage") == "complete"
+        return self.cache_store.is_progress_complete(progress)
 
     def should_skip_startup_fetch(self) -> bool:
-        data = self._load_cache()
-        if not data:
-            logging.info("Startup fetch cannot be skipped because cache is empty.")
-            return False
-
-        today = datetime.now().strftime("%Y-%m-%d")
-        has_user_data = False
-        for user_id, entry in data.items():
-            if not isinstance(entry, dict):
-                logging.info("Startup fetch cannot be skipped because cache entry for %s is invalid.", user_id)
-                return False
-
-            user_data = entry.get("data", {})
-            progress = entry.get("progress", {})
-            if not user_data:
-                logging.info("Startup fetch cannot be skipped because cache entry for %s has no data.", user_id)
-                return False
-
-            has_user_data = True
-            if progress.get("fetch_date") != today:
-                logging.info(
-                    "Startup fetch cannot be skipped because cache entry for %s is stale: fetch_date=%s today=%s",
-                    user_id,
-                    progress.get("fetch_date"),
-                    today,
-                )
-                return False
-
-            if not self.is_progress_complete(progress):
-                logging.info(
-                    "Startup fetch cannot be skipped because cache entry for %s is incomplete: progress=%s",
-                    user_id,
-                    progress,
-                )
-                return False
-
-        if not has_user_data:
-            logging.info("Startup fetch cannot be skipped because cache has no user data.")
-            return False
-        return True
+        return self.cache_store.should_skip_startup_fetch()
 
     def _save_to_cache(
         self,
@@ -391,8 +283,11 @@ class SensorUpdater:
         peak_usage,
         tip_usage,
     ):
-        data = self._load_cache()
-        entry = self._ensure_user_cache_shape(data, user_id)
+        data = self.cache_store.load()
+        entry = data.get(user_id) if isinstance(data.get(user_id), dict) else {}
+        if not entry:
+            entry = {"data": {}, "progress": {"stage": "none"}}
+            data[user_id] = entry
         entry["data"] = {
             "balance": balance,
             "last_daily_date": last_daily_date,
@@ -408,7 +303,7 @@ class SensorUpdater:
             "tip_usage": tip_usage,
             "timestamp": datetime.now().isoformat()
         }
-        self._save_cache(data)
+        self.cache_store.save(data)
 
     def republish(self):
         cache_file = self._get_cache_file()
@@ -418,7 +313,7 @@ class SensorUpdater:
             return False
 
         try:
-            data = self._load_cache()
+            data = self.cache_store.load()
             logging.info("Loaded cache file %s with %s user entries.", cache_file, len(data))
         except Exception as e:
             logging.error(f"Failed to load cache file {abs_cache_file}: {e}")
@@ -541,8 +436,8 @@ class SensorUpdater:
         for key, value in tou_values.items():
             if value is None:
                 continue
-            sensor_prefix, icon = self.TOU_SENSOR_CONFIG[key]
-            self._update_daily_segment_usage(user_id, sensor_prefix + postfix, icon, last_daily_date, value)
+            spec = TOU_DAILY_SENSORS[key]
+            self._update_daily_segment_usage(user_id, spec.sensor_name + postfix, spec.icon, last_daily_date, value)
 
     def _update_daily_segment_usage(self, user_id: str, sensorName: str, icon: str, last_daily_date: str, sensorState: float):
         self._publish_sensor_state(
@@ -559,198 +454,25 @@ class SensorUpdater:
         )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} kWh")
 
-    def _get_latest_period_tou_row(self, user_id: str, table_name: str, period_field: str):
-        db_file = self._get_db_file()
-        if not os.path.exists(db_file):
-            return None
-
-        conn = sqlite3.connect(db_file)
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                f"""
-                SELECT {period_field}, valley_usage, flat_usage, peak_usage, tip_usage
-                FROM {table_name}
-                WHERE user_id = ?
-                ORDER BY {period_field} DESC
-                LIMIT 1
-                """,
-                (user_id,),
-            )
-            return cur.fetchone()
-        except Exception as exc:
-            logging.warning("Failed to query %s TOU summary for %s: %s", table_name, user_id, exc)
-            return None
-        finally:
-            cur.close()
-            conn.close()
-
     def _get_current_month_daily_summary(self, user_id: str):
-        db_file = self._get_db_file()
-        if not os.path.exists(db_file):
+        if self.db is None:
             return None
-
-        current_month = datetime.now().strftime("%Y-%m")
-        conn = sqlite3.connect(db_file)
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                """
-                SELECT
-                    COALESCE(SUM(total_usage), 0),
-                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
-                    COALESCE(SUM(valley_usage), 0),
-                    COALESCE(SUM(flat_usage), 0),
-                    COALESCE(SUM(peak_usage), 0),
-                    COALESCE(SUM(tip_usage), 0),
-                    COUNT(*)
-                FROM daily_usage
-                WHERE user_id = ? AND substr(date, 1, 7) = ?
-                """,
-                (user_id, current_month),
-            )
-            row = cur.fetchone()
-            if row is None or row[6] == 0:
-                return None
-            return {
-                "period": current_month,
-                "usage": round(float(row[0] or 0.0), 2),
-                "charge": round(float(row[1] or 0.0), 2),
-                "valley_usage": round(float(row[2] or 0.0), 2),
-                "flat_usage": round(float(row[3] or 0.0), 2),
-                "peak_usage": round(float(row[4] or 0.0), 2),
-                "tip_usage": round(float(row[5] or 0.0), 2),
-            }
-        except Exception as exc:
-            logging.warning("Failed to query current month daily summary for %s: %s", user_id, exc)
-            return None
-        finally:
-            cur.close()
-            conn.close()
+        return self.db.get_current_month_daily_summary()
 
     def _get_current_year_daily_summary(self, user_id: str):
-        db_file = self._get_db_file()
-        if not os.path.exists(db_file):
+        if self.db is None:
             return None
-
-        current_year = datetime.now().strftime("%Y")
-        conn = sqlite3.connect(db_file)
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                """
-                SELECT
-                    COALESCE(SUM(total_usage), 0),
-                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
-                    COALESCE(SUM(valley_usage), 0),
-                    COALESCE(SUM(flat_usage), 0),
-                    COALESCE(SUM(peak_usage), 0),
-                    COALESCE(SUM(tip_usage), 0),
-                    COUNT(*)
-                FROM daily_usage
-                WHERE user_id = ? AND substr(date, 1, 4) = ?
-                """,
-                (user_id, current_year),
-            )
-            row = cur.fetchone()
-            if row is None or row[6] == 0:
-                return None
-            return {
-                "period": current_year,
-                "usage": round(float(row[0] or 0.0), 2),
-                "charge": round(float(row[1] or 0.0), 2),
-                "valley_usage": round(float(row[2] or 0.0), 2),
-                "flat_usage": round(float(row[3] or 0.0), 2),
-                "peak_usage": round(float(row[4] or 0.0), 2),
-                "tip_usage": round(float(row[5] or 0.0), 2),
-            }
-        except Exception as exc:
-            logging.warning("Failed to query current year daily summary for %s: %s", user_id, exc)
-            return None
-        finally:
-            cur.close()
-            conn.close()
+        return self.db.get_current_year_daily_summary()
 
     def _get_total_monthly_summary(self, user_id: str):
-        db_file = self._get_db_file()
-        if not os.path.exists(db_file):
+        if self.db is None:
             return None
-
-        conn = sqlite3.connect(db_file)
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                """
-                SELECT
-                    COALESCE(SUM(total_usage), 0),
-                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
-                    COUNT(*)
-                FROM monthly_usage
-                WHERE user_id = ?
-                """,
-                (user_id,),
-            )
-            row = cur.fetchone()
-            if row is None or row[2] == 0:
-                return None
-            return {
-                "usage": round(float(row[0] or 0.0), 2),
-                "charge": round(float(row[1] or 0.0), 2),
-            }
-        except Exception as exc:
-            logging.warning("Failed to query total monthly summary for %s: %s", user_id, exc)
-            return None
-        finally:
-            cur.close()
-            conn.close()
+        return self.db.get_total_monthly_summary()
 
     def _get_recent_daily_history(self, user_id: str, days: int = 90):
-        db_file = self._get_db_file()
-        if not os.path.exists(db_file):
+        if self.db is None:
             return None
-
-        conn = sqlite3.connect(db_file)
-        cur = conn.cursor()
-        try:
-            cur.execute(
-                """
-                SELECT date, total_usage, COALESCE(total_charge, 0), valley_usage, flat_usage, peak_usage, tip_usage
-                FROM daily_usage
-                WHERE user_id = ?
-                ORDER BY date DESC
-                LIMIT ?
-                """,
-                (user_id, days),
-            )
-            rows = cur.fetchall()
-            if not rows:
-                return None
-            rows.reverse()
-            series = [
-                {
-                    "date": row[0],
-                    "usage": round(float(row[1] or 0.0), 2),
-                    "charge": round(float(row[2] or 0.0), 2),
-                    "valley_usage": round(float(row[3] or 0.0), 2),
-                    "flat_usage": round(float(row[4] or 0.0), 2),
-                    "peak_usage": round(float(row[5] or 0.0), 2),
-                    "tip_usage": round(float(row[6] or 0.0), 2),
-                }
-                for row in rows
-            ]
-            latest = series[-1]
-            return {
-                "state": latest["usage"],
-                "latest_date": latest["date"],
-                "series_days": len(series),
-                "series": series,
-            }
-        except Exception as exc:
-            logging.warning("Failed to query recent daily history for %s: %s", user_id, exc)
-            return None
-        finally:
-            cur.close()
-            conn.close()
+        return self.db.get_recent_daily_history(days=days)
 
     def _update_period_segment_usage(self, user_id: str, sensor_name: str, icon: str, period_value: str, sensor_state: float):
         self._publish_sensor_state(
@@ -777,8 +499,8 @@ class SensorUpdater:
             for key, value in values.items():
                 if value is None:
                     continue
-                sensor_prefix, icon = self.MONTH_TOU_SENSOR_CONFIG[key]
-                self._update_period_segment_usage(user_id, sensor_prefix + postfix, icon, current_month_summary["period"], value)
+                spec = TOU_PERIOD_SENSORS["month"][key]
+                self._update_period_segment_usage(user_id, spec.sensor_name + postfix, spec.icon, current_month_summary["period"], value)
 
         current_year_summary = self._get_current_year_daily_summary(user_id)
         if current_year_summary is not None:
@@ -791,8 +513,8 @@ class SensorUpdater:
             for key, value in values.items():
                 if value is None:
                     continue
-                sensor_prefix, icon = self.YEARLY_TOU_SENSOR_CONFIG[key]
-                self._update_period_segment_usage(user_id, sensor_prefix + postfix, icon, current_year_summary["period"], value)
+                spec = TOU_PERIOD_SENSORS["year"][key]
+                self._update_period_segment_usage(user_id, spec.sensor_name + postfix, spec.icon, current_year_summary["period"], value)
 
     def update_balance(self, user_id: str, postfix: str, sensorState: float):
         sensorName = BALANCE_SENSOR_NAME + postfix

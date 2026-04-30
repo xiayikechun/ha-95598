@@ -1,17 +1,14 @@
 import logging
 import os
 import sys
-import time
-import random
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-
-import schedule
 
 from scripts.data_fetcher import DataFetcher
 from scripts.sensor_updater import SensorUpdater
 from scripts.support.error_watcher import ErrorWatcher
+from scripts.support.job_scheduler import run_forever, run_task, schedule_jobs
 from scripts.support.tou_price import TimeOfUsePriceResolver
 
 
@@ -46,20 +43,6 @@ def load_runtime_config() -> RuntimeConfig:
         retry_times_limit=int(os.getenv("RETRY_TIMES_LIMIT", 5)),
         republish_interval_minutes=int(os.getenv("REPUBLISH_INTERVAL_MINUTES", 5)),
     )
-
-
-def schedule_jobs(fetcher: DataFetcher, updater: SensorUpdater, config: RuntimeConfig) -> None:
-    base_time = datetime.strptime(config.job_start_time, "%H:%M")
-
-    for i in range(config.job_times):
-        random_delay_minutes = random.randint(-10, 10)
-        final_time = base_time + timedelta(hours=(24 / config.job_times) * i) + timedelta(minutes=random_delay_minutes)
-        run_time_str = final_time.strftime("%H:%M")
-        logging.info("Scheduled job will run at %s every day", run_time_str)
-        schedule.every().day.at(run_time_str).do(run_task, fetcher, config.retry_times_limit)
-
-    schedule.every(config.republish_interval_minutes).minutes.do(updater.republish)
-
 def main():
     if "PYTHON_IN_DOCKER" not in os.environ:
         import dotenv
@@ -91,7 +74,7 @@ def main():
     logging.info("ErrorWatcher init done")
     updater = SensorUpdater()
     fetcher = DataFetcher(config.phone_number, config.password, updater=updater)
-    schedule_jobs(fetcher, updater, config)
+    schedule_jobs(fetcher, updater, config.job_start_time, config.job_times, config.retry_times_limit, config.republish_interval_minutes)
 
     republished = updater.republish()
     if republished and updater.should_skip_startup_fetch():
@@ -100,23 +83,7 @@ def main():
         logging.info("Cache is missing, stale, or incomplete. Fetching data from State Grid...")
         run_task(fetcher, config.retry_times_limit)
 
-    while True:
-        schedule.run_pending()
-        time.sleep(1)
-
-
-def run_task(data_fetcher: DataFetcher, retry_times_limit: int):
-    for retry_times in range(1, retry_times_limit + 1):
-        try:
-            data_fetcher.fetch()
-            return
-        except Exception as exc:
-            logging.error(
-                "state-refresh task failed, reason is [%s], %s retry times left.",
-                exc,
-                retry_times_limit - retry_times,
-            )
-            continue
+    run_forever()
 
 def logger_init(level: str):
     logger = logging.getLogger()

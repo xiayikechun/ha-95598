@@ -3,6 +3,7 @@
 import functools
 import json
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
@@ -40,6 +41,7 @@ class ErrorWatcher:
         self.screenshot_dir = Path(kwargs.get("screenshot_dir", self.root_dir / "pages"))
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
         self.driver = kwargs.get("driver")
+        self._last_prune_day: str | None = None
 
     def set_driver(self, driver):
         self.driver = driver
@@ -69,6 +71,7 @@ class ErrorWatcher:
         if not driver:
             logging.error("No driver set for taking screenshots.")
             return
+        self._prune_old_artifacts()
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         base_path = self.screenshot_dir / f"error_{timestamp}"
@@ -211,3 +214,28 @@ class ErrorWatcher:
             path.write_text(content, encoding="utf-8")
         except Exception as exc:
             logging.warning("Failed to write %s: %s", label, exc)
+
+    def _prune_old_artifacts(self) -> None:
+        try:
+            retention_days = max(int(os.getenv("TRACE_RETENTION_DAYS", "7")), 0)
+        except Exception:
+            retention_days = 7
+        if retention_days <= 0:
+            return
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        if self._last_prune_day == today:
+            return
+
+        cutoff = datetime.now().timestamp() - retention_days * 86400
+        try:
+            for path in self.screenshot_dir.rglob("*"):
+                if path.is_file():
+                    try:
+                        if path.stat().st_mtime < cutoff:
+                            path.unlink(missing_ok=True)
+                    except Exception:
+                        continue
+            self._last_prune_day = today
+        except Exception as exc:
+            logging.debug("Failed to prune error artifacts: %s", exc)

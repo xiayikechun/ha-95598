@@ -1,6 +1,6 @@
 # 国家电网电量抓取
 
-这个项目通过 Selenium 登录国家电网 `95598` 网站，抓取余额、年/月/日用电量、最新日电费和谷平峰尖分时数据，并通过 MQTT Discovery 接入 Home Assistant，同时将历史数据写入 SQLite。
+这个项目通过 Selenium 登录国家电网 `95598` 网站，抓取余额、年/月/日用电量和最新日电费，并通过 MQTT Discovery 接入 Home Assistant，同时将历史数据写入 SQLite。谷平峰尖分时明细默认不发布，可按需开启。
 
 项目定位：
 
@@ -60,18 +60,18 @@ Home Assistant 中会创建这些实体：
 | `sensor.yearly_electricity_charge_xxxx` | 本年累计电费，单位元 |
 | `sensor.month_electricity_usage_xxxx` | 本月累计用电量，单位 kWh |
 | `sensor.month_electricity_charge_xxxx` | 本月累计电费，单位元 |
-| `sensor.last_valley_electricity_usage_xxxx` | 最新一天谷段用电量 |
-| `sensor.last_flat_electricity_usage_xxxx` | 最新一天平段用电量 |
-| `sensor.last_peak_electricity_usage_xxxx` | 最新一天峰段用电量 |
-| `sensor.last_tip_electricity_usage_xxxx` | 最新一天尖段用电量 |
-| `sensor.month_valley_electricity_usage_xxxx` | 本月累计谷段用电量 |
-| `sensor.month_flat_electricity_usage_xxxx` | 本月累计平段用电量 |
-| `sensor.month_peak_electricity_usage_xxxx` | 本月累计峰段用电量 |
-| `sensor.month_tip_electricity_usage_xxxx` | 本月累计尖段用电量 |
-| `sensor.yearly_valley_electricity_usage_xxxx` | 本年累计谷段用电量 |
-| `sensor.yearly_flat_electricity_usage_xxxx` | 本年累计平段用电量 |
-| `sensor.yearly_peak_electricity_usage_xxxx` | 本年累计峰段用电量 |
-| `sensor.yearly_tip_electricity_usage_xxxx` | 本年累计尖段用电量 |
+| `sensor.last_valley_electricity_usage_xxxx` | 最新一天谷段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.last_flat_electricity_usage_xxxx` | 最新一天平段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.last_peak_electricity_usage_xxxx` | 最新一天峰段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.last_tip_electricity_usage_xxxx` | 最新一天尖段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.month_valley_electricity_usage_xxxx` | 本月累计谷段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.month_flat_electricity_usage_xxxx` | 本月累计平段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.month_peak_electricity_usage_xxxx` | 本月累计峰段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.month_tip_electricity_usage_xxxx` | 本月累计尖段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.yearly_valley_electricity_usage_xxxx` | 本年累计谷段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.yearly_flat_electricity_usage_xxxx` | 本年累计平段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.yearly_peak_electricity_usage_xxxx` | 本年累计峰段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
+| `sensor.yearly_tip_electricity_usage_xxxx` | 本年累计尖段用电量，默认关闭，开启 `PUBLISH_TOU_DETAIL_SENSORS=true` 后可见 |
 
 SQLite 数据库位于 `data/homeassistant.db`，当前固定三张表：
 
@@ -147,12 +147,18 @@ cp example.env .env
 - `RETRY_TIMES_LIMIT`
 - `RETRY_WAIT_TIME_OFFSET_UNIT`
 - `REPUBLISH_INTERVAL_MINUTES`
+- `DAILY_USAGE_WINDOW_DAYS`
+- `PUBLISH_TOU_DETAIL_SENSORS`
+- `TRACE_RETENTION_DAYS`
 - `DEBUG_FULL_PAGE_SCREENSHOT=true`
 - `LOGIN_FALLBACK='qrcode'`
 - `NOTIFIER=telegram`
 
 如果 MQTT Broker 跑在宿主机上，`example.env` 默认值 `host.docker.internal` 直接可用。
 如果 MQTT Broker 跑在其他容器或其他机器上，请改成对应主机名或 IP。
+
+`DAILY_USAGE_WINDOW_DAYS` 只控制网页里抓最近 7 天还是 30 天，不是本地磁盘保留天数。
+本地页面追踪文件默认只保留最近 `TRACE_RETENTION_DAYS` 天，避免 `data/pages` 无限增长。
 
 3. 分时电价配置
 
@@ -182,7 +188,7 @@ docker compose logs -f sgcc
 
 - 挂载整个仓库到容器内 `/app`
 - 改 Python 代码后只需要重启容器
-- 只有在 `requirements.txt` 或 `Dockerfile-for-github-action` 变更时才需要重建镜像
+- 只有在 `requirements.txt` 或 `Dockerfile` 变更时才需要重建镜像
 
 启动开发模式：
 
@@ -256,7 +262,7 @@ tests/              测试
 
 - `data/sgcc_cache.json`：最新业务数据缓存和抓取进度
 - `data/sgcc_session.json`：登录 session/cookie
-- `data/pages/`：页面快照和调试截图
+- `data/pages/`：页面快照和调试截图，默认自动清理旧文件
 
 ## 二维码登录与告警
 
