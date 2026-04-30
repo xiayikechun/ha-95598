@@ -16,6 +16,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
 from sensor_updater import SensorUpdater
 from error_watcher import ErrorWatcher
+from notifier import build_notifier
 from typing import Optional
 from page_tracer import PageTracer
 from session_manager import SessionManager
@@ -44,6 +45,7 @@ class DataFetcher:
         self._username = username
         self._password = password
         self.updater = updater
+        self.notifier = build_notifier()
         self.onnx = ONNX("./captcha.onnx")
 
         self.DRIVER_IMPLICITY_WAIT_TIME = int(os.getenv("DRIVER_IMPLICITY_WAIT_TIME", 60))
@@ -581,16 +583,10 @@ class DataFetcher:
             f.write(img_screenshot)
             logging.info("save qrcode to %s", qr_code_path)
 
-        from notify import UrlLoginQrCodeNotify
-        notifyFunc = UrlLoginQrCodeNotify()
-        notify_sent = notifyFunc(img_screenshot)
-        if notify_sent:
+        if self.notifier.send_qr_code(img_screenshot):
             logging.info("QRCode notification sent successfully.")
         else:
-            logging.warning(
-                "QRCode notification was not sent. Please use the local file at %s to scan.",
-                qr_code_path,
-            )
+            logging.info("Please scan the local QR code file at %s", qr_code_path)
         for i in range(1, self.QR_CODE_LOGIN_WAIT_COUNT + 1):
             logging.info(f'qrcode check login wait[{self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT}] count[{i}]')
             time.sleep(self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT)

@@ -6,6 +6,13 @@ import numpy as np
 import cv2
 from PIL import Image
 
+"""Reusable image-based captcha solvers.
+
+This module intentionally avoids SGCC- or Tencent-specific DOM logic.
+It only deals with image capture/cropping, point-click image matching,
+and slider distance estimation so it can be reused by other integrations.
+"""
+
 
 def capture_element_image(driver, element, scroll_to_center: bool = True) -> bytes:
     if scroll_to_center:
@@ -35,6 +42,8 @@ def capture_element_image(driver, element, scroll_to_center: bool = True) -> byt
 
 
 class PointClickImageSolver:
+    """Solve point-click captchas from answer and candidate images."""
+
     ROTATION_ANGLES = (-180, -90, -45, -30, -20, -10, 0, 10, 20, 30, 45, 90, 180)
     COMPLEX_ICON_SIZE_THRESHOLD = 28
 
@@ -484,6 +493,8 @@ class PointClickImageSolver:
 
 
 class SliderImageSolver:
+    """Estimate slider distance from a background image using the ONNX model."""
+
     def __init__(self, distance_model):
         self._distance_model = distance_model
 

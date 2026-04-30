@@ -14,7 +14,7 @@ from captcha_solver import PointClickImageSolver, capture_element_image
 
 
 class TencentCaptchaHandler:
-    """Tencent captcha DOM detection, diagnostics, and local point-click solving."""
+    """Tencent-specific adapter around the generic captcha solvers."""
 
     capture_element_image = staticmethod(capture_element_image)
 

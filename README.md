@@ -9,6 +9,19 @@
 - 默认输出是 MQTT Discovery，默认本地存储是 SQLite
 - 它追求部署简单、流程稳定、可长期维护，不追求做成通用爬虫框架
 
+虽然项目本身定位是专用服务，但验证码求解部分做了独立分层：
+
+- `scripts/captcha_solver.py`：与站点无关的图像求解器
+- `scripts/tencent_captcha.py`：腾讯验证码页面适配层
+
+后续如果单独开源验证码求解能力，可以直接从这两层继续拆分。
+
+通知部分也做成了可插拔设计：
+
+- `scripts/notifier.py`：通知接口和实现工厂
+- 默认 `NoopNotifier`
+- 可选 `TelegramNotifier`
+
 当前项目只保留一套运行方案：
 
 - Docker
@@ -122,8 +135,6 @@ cp example.env .env
 - `PASSWORD`
 - `MQTT_HOST`
 
-通知默认关闭。如果你只想先跑通核心流程，Telegram 可以先不配。
-
 常用配置：
 
 - `DB_TYPE=SQLITE`
@@ -136,6 +147,7 @@ cp example.env .env
 - `REPUBLISH_INTERVAL_MINUTES`
 - `DEBUG_FULL_PAGE_SCREENSHOT=true`
 - `LOGIN_FALLBACK='qrcode'`
+- `NOTIFIER=telegram`
 
 3. 分时电价配置
 
@@ -221,18 +233,21 @@ tests/    测试
 - `data/sgcc_session.json`：登录 session/cookie
 - `data/pages/`：页面快照和调试截图
 
-## 通知
+## 二维码登录与告警
 
-余额提醒、二维码登录提醒、数据停更告警统一通过 Telegram 发送。
+当密码登录失败并回退到二维码登录时，程序会始终把二维码保存到本地：
 
-通知默认关闭。只有在 `.env` 中显式设置 `PUSH_TYPE=TELEGRAM` 并填写 Telegram 凭据后才会启用。
+- `data/login_qr_code.png`
 
-需要在 `.env` 中配置：
+如果你启用了通知器，还可以额外发送：
 
-- `PUSH_TYPE=TELEGRAM`
-- `TG_BOT_TOKEN`
-- `TG_CHAT_ID`
-- `STALE_DATA_ALERT_DAYS`
+- 二维码登录提醒
+- 数据停更告警
+
+当前内置通知器：
+
+- `NOTIFIER=none`
+- `NOTIFIER=telegram`
 
 ## 说明
 

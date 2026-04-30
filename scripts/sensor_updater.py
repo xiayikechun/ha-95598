@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import paho.mqtt.client as mqtt
+from notifier import build_notifier
 from const import (
     BALANCE_SENSOR_NAME,
     BALANCE_UNIT,
@@ -72,18 +73,7 @@ class SensorUpdater:
         self.mqtt_retain = os.getenv("MQTT_RETAIN", "true").lower() == "true"
         self._mqtt_client = None
         self._mqtt_connected = False
-        self._init_balance_notify()
-
-    def _init_balance_notify(self):
-        push_type = os.getenv("PUSH_TYPE", "None").lower()
-        if push_type == "telegram":
-            from notify import TelegramBalanceNotify
-            from notify import TelegramDataStaleNotify
-            self.balance_notify = TelegramBalanceNotify()
-            self.stale_data_notify = TelegramDataStaleNotify()
-        else:
-            self.balance_notify = None
-            self.stale_data_notify = None
+        self.notifier = build_notifier()
 
     def _device_payload(self, user_id: str):
         return {
@@ -225,7 +215,6 @@ class SensorUpdater:
         flat_usage: float = None,
         peak_usage: float = None,
         tip_usage: float = None,
-        notify=True,
     ):
         self._save_to_cache(
             user_id,
@@ -244,8 +233,6 @@ class SensorUpdater:
         )
         postfix = f"_{user_id[-4:]}"
         if balance is not None:
-            if notify and self.balance_notify is not None:
-                self.balance_notify(user_id, balance)
             self.update_balance(user_id, postfix, balance)
         if last_daily_usage is not None:
             self.update_last_daily_usage(user_id, postfix, last_daily_date, last_daily_usage)
@@ -448,16 +435,13 @@ class SensorUpdater:
                 clean_values = {k: v for k, v in user_data.items() if k != 'timestamp'}
                 if not clean_values:
                     continue
-                self.update_one_userid(user_id, **clean_values, notify=False)
+                self.update_one_userid(user_id, **clean_values)
             return True
         except Exception as e:
             logging.error(f"Failed to republish data: {e}")
             return False
 
     def _check_and_notify_stale_data(self, user_id: str, entry: dict):
-        if self.stale_data_notify is None:
-            return
-
         stale_days_threshold = int(os.getenv("STALE_DATA_ALERT_DAYS", 2))
         user_data = entry.get("data", {}) if isinstance(entry, dict) else {}
         progress = entry.get("progress", {}) if isinstance(entry, dict) else {}
@@ -478,7 +462,7 @@ class SensorUpdater:
         if stale_days > stale_days_threshold:
             if sent_key == alert_key:
                 return
-            if self.stale_data_notify(user_id, latest_date, stale_days):
+            if self.notifier.send_stale_data_alert(user_id, latest_date, stale_days):
                 self.update_progress(user_id, stale_alert_sent_key=alert_key)
         elif sent_key:
             self.update_progress(user_id, stale_alert_sent_key=None)
