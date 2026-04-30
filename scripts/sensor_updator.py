@@ -7,7 +7,32 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import paho.mqtt.client as mqtt
-from const import *
+from const import (
+    BALANCE_SENSOR_NAME,
+    BALANCE_UNIT,
+    DAILY_CHARGE_SENSOR_NAME,
+    DAILY_HISTORY_SENSOR_NAME,
+    DAILY_USAGE_SENSOR_NAME,
+    FLAT_USAGE_SENSOR_NAME,
+    MONTH_CHARGE_SENSOR_NAME,
+    MONTH_FLAT_USAGE_SENSOR_NAME,
+    MONTH_PEAK_USAGE_SENSOR_NAME,
+    MONTH_TIP_USAGE_SENSOR_NAME,
+    MONTH_USAGE_SENSOR_NAME,
+    MONTH_VALLEY_USAGE_SENSOR_NAME,
+    PEAK_USAGE_SENSOR_NAME,
+    TIP_USAGE_SENSOR_NAME,
+    TOTAL_CHARGE_SENSOR_NAME,
+    TOTAL_USAGE_SENSOR_NAME,
+    USAGE_UNIT,
+    VALLEY_USAGE_SENSOR_NAME,
+    YEARLY_CHARGE_SENSOR_NAME,
+    YEARLY_FLAT_USAGE_SENSOR_NAME,
+    YEARLY_PEAK_USAGE_SENSOR_NAME,
+    YEARLY_TIP_USAGE_SENSOR_NAME,
+    YEARLY_USAGE_SENSOR_NAME,
+    YEARLY_VALLEY_USAGE_SENSOR_NAME,
+)
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -53,9 +78,12 @@ class SensorUpdator:
         push_type = os.getenv("PUSH_TYPE", "None").lower()
         if push_type == "telegram":
             from notify import TelegramBalanceNotify
+            from notify import TelegramDataStaleNotify
             self.balance_notify = TelegramBalanceNotify()
+            self.stale_data_notify = TelegramDataStaleNotify()
         else:
             self.balance_notify = None
+            self.stale_data_notify = None
 
     def _device_payload(self, user_id: str):
         return {
@@ -225,6 +253,7 @@ class SensorUpdator:
             self.update_last_daily_charge(user_id, postfix, last_daily_date, last_daily_charge)
         self.update_total_data(user_id, postfix, usage=True)
         self.update_total_data(user_id, postfix, usage=False)
+        self.update_daily_history_data(user_id, postfix)
         if yearly_usage is not None:
             self.update_yearly_data(user_id, postfix, yearly_usage, usage=True)
         if yearly_charge is not None:
@@ -415,6 +444,7 @@ class SensorUpdator:
                     logging.warning("Skip invalid cache entry for user %s: %r", user_id, values)
                     continue
                 user_data = values.get("data", {})
+                self._check_and_notify_stale_data(user_id, values)
                 clean_values = {k: v for k, v in user_data.items() if k != 'timestamp'}
                 if not clean_values:
                     continue
@@ -423,6 +453,35 @@ class SensorUpdator:
         except Exception as e:
             logging.error(f"Failed to republish data: {e}")
             return False
+
+    def _check_and_notify_stale_data(self, user_id: str, entry: dict):
+        if self.stale_data_notify is None:
+            return
+
+        stale_days_threshold = int(os.getenv("STALE_DATA_ALERT_DAYS", 2))
+        user_data = entry.get("data", {}) if isinstance(entry, dict) else {}
+        progress = entry.get("progress", {}) if isinstance(entry, dict) else {}
+        latest_date = user_data.get("last_daily_date")
+        if not latest_date:
+            return
+
+        try:
+            latest_dt = datetime.strptime(latest_date, "%Y-%m-%d").date()
+        except Exception:
+            logging.warning("Failed to parse last_daily_date for stale data alert: %s", latest_date)
+            return
+
+        stale_days = (datetime.now().date() - latest_dt).days
+        alert_key = f"{latest_date}:{stale_days}"
+        sent_key = progress.get("stale_alert_sent_key")
+
+        if stale_days > stale_days_threshold:
+            if sent_key == alert_key:
+                return
+            if self.stale_data_notify(user_id, latest_date, stale_days):
+                self.update_progress(user_id, stale_alert_sent_key=alert_key)
+        elif sent_key:
+            self.update_progress(user_id, stale_alert_sent_key=None)
 
     def update_last_daily_usage(self, user_id: str, postfix: str, last_daily_date: str, sensorState: float):
         sensorName = DAILY_USAGE_SENSOR_NAME + postfix
@@ -442,6 +501,11 @@ class SensorUpdator:
         except Exception:
             last_daily_date_fmt = last_daily_date
 
+        extra_attributes = {
+            "last_reset": datetime.strptime(last_daily_date, "%Y-%m-%d").strftime("%Y-%m-%dT00:00:00+00:00"),
+            "last_daily_date_fmt": last_daily_date_fmt,
+        }
+
         self._publish_sensor_state(
             sensorName,
             user_id,
@@ -450,15 +514,15 @@ class SensorUpdator:
             icon="mdi:lightning-bolt",
             device_class="energy",
             state_class="measurement",
-            extra_attributes={
-                "last_reset": datetime.strptime(last_daily_date, "%Y-%m-%d").strftime("%Y-%m-%dT00:00:00+00:00"),
-                "last_daily_date_fmt": last_daily_date_fmt,
-            },
+            extra_attributes=extra_attributes,
         )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} kWh, last_daily_date{last_daily_date}")
 
     def update_last_daily_charge(self, user_id: str, postfix: str, last_daily_date: str, sensorState: float):
         sensorName = DAILY_CHARGE_SENSOR_NAME + postfix
+        extra_attributes = {
+            "last_reset": datetime.strptime(last_daily_date, "%Y-%m-%d").strftime("%Y-%m-%dT00:00:00+00:00"),
+        }
         self._publish_sensor_state(
             sensorName,
             user_id,
@@ -467,9 +531,7 @@ class SensorUpdator:
             icon="mdi:cash",
             device_class="monetary",
             state_class="measurement",
-            extra_attributes={
-                "last_reset": datetime.strptime(last_daily_date, "%Y-%m-%d").strftime("%Y-%m-%dT00:00:00+00:00"),
-            },
+            extra_attributes=extra_attributes,
         )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} CNY, last_daily_date{last_daily_date}")
 
@@ -658,6 +720,54 @@ class SensorUpdator:
             cur.close()
             conn.close()
 
+    def _get_recent_daily_history(self, user_id: str, days: int = 90):
+        db_file = self._get_db_file()
+        if not os.path.exists(db_file):
+            return None
+
+        conn = sqlite3.connect(db_file)
+        cur = conn.cursor()
+        try:
+            cur.execute(
+                """
+                SELECT date, total_usage, COALESCE(total_charge, 0), valley_usage, flat_usage, peak_usage, tip_usage
+                FROM daily_usage
+                WHERE user_id = ?
+                ORDER BY date DESC
+                LIMIT ?
+                """,
+                (user_id, days),
+            )
+            rows = cur.fetchall()
+            if not rows:
+                return None
+            rows.reverse()
+            series = [
+                {
+                    "date": row[0],
+                    "usage": round(float(row[1] or 0.0), 2),
+                    "charge": round(float(row[2] or 0.0), 2),
+                    "valley_usage": round(float(row[3] or 0.0), 2),
+                    "flat_usage": round(float(row[4] or 0.0), 2),
+                    "peak_usage": round(float(row[5] or 0.0), 2),
+                    "tip_usage": round(float(row[6] or 0.0), 2),
+                }
+                for row in rows
+            ]
+            latest = series[-1]
+            return {
+                "state": latest["usage"],
+                "latest_date": latest["date"],
+                "series_days": len(series),
+                "series": series,
+            }
+        except Exception as exc:
+            logging.warning("Failed to query recent daily history for %s: %s", user_id, exc)
+            return None
+        finally:
+            cur.close()
+            conn.close()
+
     def _update_period_segment_usage(self, user_id: str, sensor_name: str, icon: str, period_value: str, sensor_state: float):
         self._publish_sensor_state(
             sensor_name,
@@ -738,6 +848,11 @@ class SensorUpdator:
             state_class="measurement",
             extra_attributes={"period": period},
         )
+        if current_month_summary is not None:
+            self.save_partial_data(
+                user_id,
+                **({"month_usage": sensorState} if usage else {"month_charge": sensorState}),
+            )
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} {'kWh' if usage else 'CNY'} (period={period})")
 
     def update_yearly_data(self, user_id: str, postfix: str, sensorState: float, usage=False):
@@ -788,4 +903,32 @@ class SensorUpdator:
             sensor_name,
             sensor_state,
             "kWh" if usage else "CNY",
+        )
+
+    def update_daily_history_data(self, user_id: str, postfix: str):
+        history = self._get_recent_daily_history(user_id)
+        if history is None:
+            return
+
+        sensor_name = DAILY_HISTORY_SENSOR_NAME + postfix
+        self._publish_sensor_state(
+            sensor_name,
+            user_id,
+            history["state"],
+            unit="kWh",
+            icon="mdi:chart-timeline-variant",
+            device_class="energy",
+            state_class="measurement",
+            extra_attributes={
+                "latest_date": history["latest_date"],
+                "series_days": history["series_days"],
+                "series": history["series"],
+            },
+        )
+        logging.info(
+            "Homeassistant sensor %s state updated: %s kWh (latest_date=%s, series_days=%s)",
+            sensor_name,
+            history["state"],
+            history["latest_date"],
+            history["series_days"],
         )

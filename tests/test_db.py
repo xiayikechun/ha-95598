@@ -61,19 +61,12 @@ def test_sqlite_three_table_schema(tmp_path) -> None:
         os.environ.pop("DB_NAME", None)
 
 
-def test_sqlite_migrates_legacy_tables(tmp_path) -> None:
-    db_path = tmp_path / "legacy.db"
+def test_sqlite_initializes_clean_schema_without_legacy_migration(tmp_path) -> None:
+    db_path = tmp_path / "clean.db"
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
     cur.execute("CREATE TABLE dailytest_user (date DATE PRIMARY KEY NOT NULL, usage REAL NOT NULL)")
     cur.execute("CREATE TABLE datatest_user (name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)")
-    cur.execute("INSERT INTO dailytest_user VALUES ('2026-04-15', 5.26)")
-    cur.execute("INSERT INTO datatest_user VALUES ('daily_date', '2026-04-15')")
-    cur.execute("INSERT INTO datatest_user VALUES ('daily_usage', '5.26')")
-    cur.execute("INSERT INTO datatest_user VALUES ('yearly_usage', '495')")
-    cur.execute("INSERT INTO datatest_user VALUES ('yearly_charge', '228.91')")
-    cur.execute("INSERT INTO datatest_user VALUES ('2026-03-01 00:00:00-2026-03-31 00:00:00usage', '146')")
-    cur.execute("INSERT INTO datatest_user VALUES ('2026-03-01 00:00:00-2026-03-31 00:00:00charge', '64.17')")
     conn.commit()
     conn.close()
 
@@ -85,14 +78,14 @@ def test_sqlite_migrates_legacy_tables(tmp_path) -> None:
 
         conn = sqlite3.connect(db_path)
         cur = conn.cursor()
-        cur.execute("SELECT user_id, date, total_usage FROM daily_usage WHERE user_id = ?", ("test_user",))
-        assert cur.fetchone() == ("test_user", "2026-04-15", 5.26)
+        cur.execute("SELECT COUNT(*) FROM daily_usage WHERE user_id = ?", ("test_user",))
+        assert cur.fetchone()[0] == 0
 
-        cur.execute("SELECT user_id, month, total_usage, total_charge FROM monthly_usage WHERE user_id = ?", ("test_user",))
-        assert cur.fetchone() == ("test_user", "2026-03", 146.0, 64.17)
+        cur.execute("SELECT COUNT(*) FROM monthly_usage WHERE user_id = ?", ("test_user",))
+        assert cur.fetchone()[0] == 0
 
-        cur.execute("SELECT user_id, year, total_usage, total_charge FROM yearly_usage WHERE user_id = ?", ("test_user",))
-        assert cur.fetchone() == ("test_user", "2026", 495.0, 228.91)
+        cur.execute("SELECT COUNT(*) FROM yearly_usage WHERE user_id = ?", ("test_user",))
+        assert cur.fetchone()[0] == 0
         conn.close()
     finally:
         os.environ.pop("DB_NAME", None)

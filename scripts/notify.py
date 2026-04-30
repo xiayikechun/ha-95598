@@ -6,11 +6,31 @@ import typing as typ
 import requests
 
 
-def _get_telegram_config() -> tuple[str | None, str | None, str]:
+def _get_telegram_config() -> tuple[str | None, str | None]:
     tg_token = os.getenv("TG_BOT_TOKEN")
     tg_chat_id = os.getenv("TG_CHAT_ID")
-    api_base = os.getenv("TG_API_BASE", "https://api.telegram.org").rstrip("/")
-    return tg_token, tg_chat_id, api_base
+    return tg_token, tg_chat_id
+
+
+def _send_telegram_message(text: str) -> bool:
+    tg_token, tg_chat_id = _get_telegram_config()
+    if not tg_token or not tg_chat_id:
+        logging.warning("Telegram message notification is not configured.")
+        return False
+
+    url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+    payload = {
+        "chat_id": tg_chat_id,
+        "text": text,
+    }
+    try:
+        resp = requests.post(url, json=payload, timeout=10)
+        if resp.status_code == 200:
+            return True
+        logging.error("Telegram message push failed: %s", resp.text)
+    except Exception as exc:
+        logging.exception("Telegram message push exception: %s", exc)
+    return False
 
 
 class TelegramBalanceNotify(typ.NamedTuple):
@@ -23,40 +43,45 @@ class TelegramBalanceNotify(typ.NamedTuple):
         if balance >= threshold:
             return False
 
-        tg_token, tg_chat_id, api_base = _get_telegram_config()
-        if not tg_token or not tg_chat_id:
-            logging.warning("Telegram balance notification is not configured.")
-            return False
+        if _send_telegram_message(f"您用户号{user_id}的当前电费余额为：{balance}元，请及时充值。"):
+            logging.info(
+                "The current balance of user id %s is %s CNY less than %s CNY, telegram notice has been sent.",
+                user_id,
+                balance,
+                threshold,
+            )
+            return True
+        return False
 
-        url = f"{api_base}/bot{tg_token}/sendMessage"
-        payload = {
-            "chat_id": tg_chat_id,
-            "text": f"您用户号{user_id}的当前电费余额为：{balance}元，请及时充值。",
-        }
-        try:
-            resp = requests.post(url, json=payload, timeout=10)
-            if resp.status_code == 200:
-                logging.info(
-                    "The current balance of user id %s is %s CNY less than %s CNY, telegram notice has been sent.",
-                    user_id,
-                    balance,
-                    threshold,
-                )
-                return True
-            logging.error("Telegram balance push failed: %s", resp.text)
-        except Exception as exc:
-            logging.exception("Telegram balance push exception: %s", exc)
+
+class TelegramDataStaleNotify(typ.NamedTuple):
+    def __call__(self, user_id: str, latest_date: str, stale_days: int) -> bool:
+        message = (
+            f"国网数据停更告警\n"
+            f"用户号：{user_id}\n"
+            f"最新日电量日期：{latest_date}\n"
+            f"距离今天已落后：{stale_days}天\n"
+            f"请检查登录、验证码或网站状态。"
+        )
+        if _send_telegram_message(message):
+            logging.info(
+                "Telegram stale data notice has been sent for user %s, latest_date=%s, stale_days=%s.",
+                user_id,
+                latest_date,
+                stale_days,
+            )
+            return True
         return False
 
 
 class UrlLoginQrCodeNotify(typ.NamedTuple):
     def __call__(self, qrcode) -> bool:
-        tg_token, tg_chat_id, api_base = _get_telegram_config()
+        tg_token, tg_chat_id = _get_telegram_config()
         if not tg_token or not tg_chat_id:
             logging.warning("Telegram QRCode notification is not configured.")
             return False
 
-        url = f"{api_base}/bot{tg_token}/sendPhoto"
+        url = f"https://api.telegram.org/bot{tg_token}/sendPhoto"
         files = {
             "photo": ("qrcode.png", io.BytesIO(qrcode), "image/png")
         }

@@ -1,18 +1,18 @@
-# 填写普通参数 不要填写密码等敏感信息
-# 国网电力官网
+"""Project constants used across the scraper and MQTT publisher."""
+
 LOGIN_URL = "https://95598.cn/osgweb/login"
+HOME_URL = "https://95598.cn/osgweb/index"
 ELECTRIC_USAGE_URL = "https://95598.cn/osgweb/electricityCharge"
 BALANCE_URL = "https://95598.cn/osgweb/userAcc"
 ELECTRIC_BILL_SUMMARY_URL = "https://95598.cn/osgweb/electricitySummary?partNo=P02021702"
 ELECTRIC_BILL_DETAIL_URL = "https://95598.cn/osgweb/totalbill?partNo=P02021702"
 
-
-# Sensor naming
 BALANCE_SENSOR_NAME = "sensor.electricity_charge_balance"
 DAILY_USAGE_SENSOR_NAME = "sensor.last_electricity_usage"
 DAILY_CHARGE_SENSOR_NAME = "sensor.last_electricity_charge"
 TOTAL_USAGE_SENSOR_NAME = "sensor.total_electricity_usage"
 TOTAL_CHARGE_SENSOR_NAME = "sensor.total_electricity_charge"
+DAILY_HISTORY_SENSOR_NAME = "sensor.daily_electricity_history"
 YEARLY_USAGE_SENSOR_NAME = "sensor.yearly_electricity_usage"
 YEARLY_CHARGE_SENSOR_NAME = "sensor.yearly_electricity_charge"
 MONTH_USAGE_SENSOR_NAME = "sensor.month_electricity_usage"
@@ -29,5 +29,6 @@ YEARLY_VALLEY_USAGE_SENSOR_NAME = "sensor.yearly_valley_electricity_usage"
 YEARLY_FLAT_USAGE_SENSOR_NAME = "sensor.yearly_flat_electricity_usage"
 YEARLY_PEAK_USAGE_SENSOR_NAME = "sensor.yearly_peak_electricity_usage"
 YEARLY_TIP_USAGE_SENSOR_NAME = "sensor.yearly_tip_electricity_usage"
+
 BALANCE_UNIT = "CNY"
-USAGE_UNIT = "KWH"
+USAGE_UNIT = "kWh"

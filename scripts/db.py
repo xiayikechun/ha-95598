@@ -1,17 +1,12 @@
 import logging
 import os
-import re
 import sqlite3
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 LOCAL_DATA_DIR = ROOT_DIR / "data"
-LEGACY_MONTH_PATTERN = re.compile(
-    r"^(?P<start>\d{4}-\d{2}-\d{2})(?: 00:00:00)?-(?P<end>\d{4}-\d{2}-\d{2})(?: 00:00:00)?(?P<field>usage|charge)$"
-)
 
 
 class SqliteDB:
@@ -37,7 +32,6 @@ class SqliteDB:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             self.connect = sqlite3.connect(self.db_path)
             self._create_schema()
-            self._migrate_legacy_tables(self.user_id)
             logging.info("SQLite database ready at %s for user %s", self.db_path, self.user_id)
             return True
         except (sqlite3.Error, ValueError) as exc:
@@ -370,126 +364,6 @@ class SqliteDB:
         except (KeyError, TypeError, ValueError, sqlite3.Error) as exc:
             logging.error("Failed to insert %s data: %s", table_name, exc)
             return False
-
-    def _migrate_legacy_tables(self, user_id: str) -> None:
-        assert self.connect is not None
-        legacy_daily = f"daily{user_id}"
-        legacy_data = f"data{user_id}"
-        if not self._table_exists(legacy_daily) and not self._table_exists(legacy_data):
-            return
-
-        logging.info("Migrating legacy tables for user %s", user_id)
-        legacy_metrics: dict[str, str] = {}
-
-        if self._table_exists(legacy_daily):
-            cursor = self.connect.cursor()
-            try:
-                cursor.execute(f"SELECT date, usage FROM {legacy_daily}")
-                for date, usage in cursor.fetchall():
-                    self.insert_daily_data(
-                        {
-                            "date": date,
-                            "total_usage": usage,
-                        }
-                    )
-            finally:
-                cursor.close()
-
-        if self._table_exists(legacy_data):
-            cursor = self.connect.cursor()
-            try:
-                cursor.execute(f"SELECT name, value FROM {legacy_data}")
-                legacy_metrics = {name: value for name, value in cursor.fetchall()}
-            finally:
-                cursor.close()
-
-        self._migrate_legacy_monthly(legacy_metrics)
-        self._migrate_legacy_daily_breakdown(legacy_metrics)
-        self._migrate_legacy_yearly(legacy_metrics)
-
-    def _migrate_legacy_monthly(self, metrics: dict[str, str]) -> None:
-        grouped: dict[str, dict[str, Optional[float]]] = {}
-        for name, value in metrics.items():
-            match = LEGACY_MONTH_PATTERN.match(name)
-            if not match:
-                continue
-            month = match.group("start")[:7]
-            field = match.group("field")
-            grouped.setdefault(
-                month,
-                {
-                    "total_usage": 0.0,
-                    "total_charge": None,
-                    "valley_usage": 0.0,
-                    "flat_usage": 0.0,
-                    "peak_usage": 0.0,
-                    "tip_usage": 0.0,
-                },
-            )
-            grouped[month][f"total_{field}"] = self._safe_float(value, default=None)
-
-        for month, payload in grouped.items():
-            if payload["total_usage"] is None:
-                continue
-            self.insert_monthly_data({"month": month, **payload})
-
-    def _migrate_legacy_daily_breakdown(self, metrics: dict[str, str]) -> None:
-        daily_date = metrics.get("daily_date")
-        daily_usage = self._safe_float(metrics.get("daily_usage"), default=None)
-        if daily_date is None or daily_usage is None:
-            return
-        self.insert_daily_data(
-            {
-                "date": daily_date.strip(),
-                "total_usage": daily_usage,
-                "total_charge": None,
-                "valley_usage": self._safe_float(metrics.get("daily_valley_usage"), default=0.0),
-                "flat_usage": self._safe_float(metrics.get("daily_flat_usage"), default=0.0),
-                "peak_usage": self._safe_float(metrics.get("daily_peak_usage"), default=0.0),
-                "tip_usage": self._safe_float(metrics.get("daily_tip_usage"), default=0.0),
-            }
-        )
-
-    def _migrate_legacy_yearly(self, metrics: dict[str, str]) -> None:
-        yearly_usage = self._safe_float(metrics.get("yearly_usage"), default=None)
-        yearly_charge = self._safe_float(metrics.get("yearly_charge"), default=None)
-        if yearly_usage is None:
-            return
-
-        year = self._detect_year(metrics)
-        self.insert_yearly_data(
-            {
-                "year": year,
-                "total_usage": yearly_usage,
-                "total_charge": yearly_charge,
-                "valley_usage": 0.0,
-                "flat_usage": 0.0,
-                "peak_usage": 0.0,
-                "tip_usage": 0.0,
-            }
-        )
-
-    def _detect_year(self, metrics: dict[str, str]) -> str:
-        daily_date = metrics.get("daily_date")
-        if daily_date:
-            return daily_date.strip()[:4]
-        for key in metrics:
-            match = LEGACY_MONTH_PATTERN.match(key)
-            if match:
-                return match.group("start")[:4]
-        return str(datetime.now().year)
-
-    def _table_exists(self, table_name: str) -> bool:
-        assert self.connect is not None
-        cursor = self.connect.cursor()
-        try:
-            cursor.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
-                (table_name,),
-            )
-            return cursor.fetchone() is not None
-        finally:
-            cursor.close()
 
     def _safe_float(self, value: Any, default: Optional[float] = 0.0) -> Optional[float]:
         if value is None:
