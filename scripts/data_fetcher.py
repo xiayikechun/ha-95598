@@ -34,11 +34,11 @@ DATA_DIR = ROOT_DIR / "data"
 
 class DataFetcher:
 
-    def __init__(self, username: str, password: str, updater=None):
+    def __init__(self, account: str, password: str, updater=None):
         if 'PYTHON_IN_DOCKER' not in os.environ:
             import dotenv
             dotenv.load_dotenv(verbose=True)
-        self._username = username
+        self._account = account
         self._password = password
         self.updater = updater
         self.notifier = build_notifier()
@@ -204,8 +204,8 @@ class DataFetcher:
         if phone_code:
             self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[1]/div[1]/div[3]/span')
             input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
-            input_elements[2].send_keys(self._username)
-            logging.info(f"input_elements username : {self._username}\r")
+            input_elements[2].send_keys(self._account)
+            logging.info(f"input_elements account : {self._account}\r")
             self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[2]/div[2]/form/div[1]/div[2]/div[2]/div/a')
             code = input("Input your phone verification code: ")
             input_elements[3].send_keys(code)
@@ -220,8 +220,8 @@ class DataFetcher:
         elif self._password is not None and len(self._password) > 0:
             # input username and password
             input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
-            input_elements[0].send_keys(self._username)
-            logging.info(f"input_elements username : {self._username}\r")
+            input_elements[0].send_keys(self._account)
+            logging.info(f"input_elements account : {self._account}\r")
             input_elements[1].send_keys(self._password)
             logging.info(f"input_elements password : {self._password}\r")
 

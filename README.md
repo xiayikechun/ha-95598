@@ -133,7 +133,7 @@ cp example.env .env
 
 至少需要修改这些字段：
 
-- `PHONE_NUMBER`
+- `ACCOUNT`
 - `PASSWORD`
 - `MQTT_HOST`
 

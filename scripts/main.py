@@ -17,7 +17,7 @@ LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 @dataclass(frozen=True)
 class RuntimeConfig:
-    phone_number: str
+    account: str
     password: str
     job_start_time: str
     job_times: int
@@ -28,13 +28,13 @@ class RuntimeConfig:
 
 
 def load_runtime_config() -> RuntimeConfig:
-    phone_number = (os.getenv("PHONE_NUMBER") or "").strip()
+    account = (os.getenv("ACCOUNT") or "").strip()
     password = (os.getenv("PASSWORD") or "").strip()
-    if not phone_number or not password:
-        raise ValueError("PHONE_NUMBER and PASSWORD must be configured")
+    if not account or not password:
+        raise ValueError("ACCOUNT and PASSWORD must be configured")
 
     return RuntimeConfig(
-        phone_number=phone_number,
+        account=account,
         password=password,
         job_start_time=os.getenv("JOB_START_TIME", "07:00"),
         job_times=int(os.getenv("JOB_TIMES", 2)),
@@ -73,7 +73,7 @@ def main():
     ErrorWatcher.init(root_dir=error_root, screenshot_dir=screenshot_dir)
     logging.info("ErrorWatcher init done")
     updater = SensorUpdater()
-    fetcher = DataFetcher(config.phone_number, config.password, updater=updater)
+    fetcher = DataFetcher(config.account, config.password, updater=updater)
     schedule_jobs(fetcher, updater, config.job_start_time, config.job_times, config.retry_times_limit, config.republish_interval_minutes)
 
     republished = updater.republish()
