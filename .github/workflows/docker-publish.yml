@@ -44,8 +44,8 @@ jobs:
             type=sha
             type=raw,value=latest,enable={{is_default_branch}}
           labels: |
-            org.opencontainers.image.title=sgcc_electricity_new
-            org.opencontainers.image.description=SGCC 95598 electricity fetcher for Home Assistant
+            org.opencontainers.image.title=SGCC 95598 for Home Assistant
+            org.opencontainers.image.description=Sync SGCC 95598 electricity data to Home Assistant
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
 
       - name: Build and push

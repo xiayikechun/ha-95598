@@ -1,11 +1,11 @@
 services:
-  sgcc:
+  ha-95598:
     env_file:
       - .env
     build:
       context: .
-    image: sgcc
-    container_name: sgcc-dev
+    image: ha-95598
+    container_name: ha-95598-dev
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
