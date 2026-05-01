@@ -59,10 +59,7 @@ def main():
         logging.error("Failed to read runtime configuration: %s", exc)
         sys.exit()
 
-    logging.info(
-        "The current repository version is %s, and the repository address is https://github.com/ARC-MX/sgcc_electricity_new.git",
-        config.version,
-    )
+    logging.info("The current project version is %s.", config.version)
     current_datetime = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     logging.info("The current date is %s.", current_datetime)
     logging.info("TOU price config path: %s", TimeOfUsePriceResolver().config_path)

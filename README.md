@@ -57,6 +57,10 @@ MQTT_HOST=""
 
 使用已发布镜像：
 
+```env
+IMAGE="ghcr.io/<你的 GitHub 用户名或组织名>/ha-95598:latest"
+```
+
 ```bash
 docker compose -f docker-compose.image.yml up -d ha-95598
 docker compose -f docker-compose.image.yml logs -f ha-95598
