@@ -140,6 +140,8 @@ class SensorUpdater:
             raise RuntimeError(f"Message publish failed: {mqtt.error_string(message.rc)}")
 
     def _sensor_object_id(self, sensor_name: str) -> str:
+        if sensor_name.startswith("sensor."):
+            sensor_name = sensor_name.removeprefix("sensor.")
         return sensor_name.replace(".", "_")
 
     def _state_topic(self, sensor_name: str) -> str:
@@ -152,6 +154,7 @@ class SensorUpdater:
         payload = {
             "name": sensor_name,
             "unique_id": sensor_name,
+            "object_id": self._sensor_object_id(sensor_name),
             "state_topic": self._state_topic(sensor_name),
             "json_attributes_topic": self._state_topic(sensor_name),
             "value_template": "{{ value_json.state }}",
