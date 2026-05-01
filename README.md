@@ -57,10 +57,6 @@ MQTT_HOST=""
 
 使用已发布镜像：
 
-```env
-IMAGE="ghcr.io/renxiaoyaoo/ha-95598:latest"
-```
-
 ```bash
 docker compose -f docker-compose.image.yml up -d ha-95598
 docker compose -f docker-compose.image.yml logs -f ha-95598
@@ -75,33 +71,20 @@ docker compose logs -f ha-95598
 
 ## 配置
 
-常用配置：
+主要配置都在 [example.env](example.env)，复制成 `.env` 后按注释修改。
 
-| 配置 | 说明 |
-| --- | --- |
-| `ACCOUNT` | 国家电网 `95598` 账号 |
-| `PASSWORD` | 国家电网 `95598` 密码 |
-| `MQTT_HOST` | MQTT Broker 地址。留空则不发布 Home Assistant 实体 |
-| `MQTT_PORT` | MQTT Broker 端口，默认 `1883` |
-| `DB_NAME` | SQLite 数据库文件名 |
-| `DAILY_USAGE_WINDOW_DAYS` | 每次同步最近多少天的日用电数据，支持 `7` 或 `30` |
-| `PUBLISH_TOU_DETAIL_SENSORS` | 是否发布谷平峰尖细项实体 |
-| `NOTIFIER` | 通知器，支持 `none` / `telegram` |
-| `TG_BOT_TOKEN` | Telegram Bot Token，仅 `NOTIFIER=telegram` 时需要 |
-| `TG_CHAT_ID` | Telegram 接收消息的 Chat ID，仅 `NOTIFIER=telegram` 时需要 |
-| `STALE_DATA_ALERT_DAYS` | 最新日电量落后多少天后发送停更告警 |
+你可以配置这些内容：
 
-一般不用改：
+- `95598` 登录账号、密码，以及需要忽略的户号。
+- Home Assistant / MQTT 发布地址、端口和认证信息。
+- 每天同步次数、开始时间、失败重试次数和页面等待时间。
+- 每次同步最近 `7` 天或 `30` 天日用电数据。
+- 是否额外发布谷、平、峰、尖分时细项实体。
+- 页面截图、错误快照和验证码调试图片保留天数。
+- 登录失败时是否启用二维码兜底。
+- 是否启用 Telegram 通知，当前用于推送登录二维码和数据停更告警。
 
-| 配置 | 默认值 | 说明 |
-| --- | --- | --- |
-| `MQTT_DISCOVERY_PREFIX` | `homeassistant` | Home Assistant MQTT Discovery 前缀 |
-| `MQTT_STATE_PREFIX` | `sgcc_electricity` | 状态 topic 前缀 |
-| `TRACE_RETENTION_DAYS` | `7` | 页面追踪和错误快照保留天数 |
-| `RETRY_TIMES_LIMIT` | `3` | 同步失败重试次数 |
-| `RETRY_WAIT_TIME_OFFSET_UNIT` | `5` | 页面操作等待时间 |
-
-完整模板见 [example.env](example.env)。
+电费估算使用 [tou_price_config.json](config/tou_price_config.json)。仓库内默认配置是四川居民分时电价示例，其他地区需要按当地规则调整后再使用日电费估算。
 
 ## Home Assistant
 
@@ -109,20 +92,21 @@ docker compose logs -f ha-95598
 
 默认实体：
 
-| 数据 | 实体 ID |
+| 显示名 | 实体 ID |
 | --- | --- |
-| 余额 | `sensor.electricity_charge_balance_xxxx` |
+| 电费余额 | `sensor.electricity_charge_balance_xxxx` |
 | 最新日电量 | `sensor.last_electricity_usage_xxxx` |
 | 最新日电费 | `sensor.last_electricity_charge_xxxx` |
-| 总累计电量 | `sensor.total_electricity_usage_xxxx` |
-| 总累计电费 | `sensor.total_electricity_charge_xxxx` |
-| 最近 90 天日用电历史 | `sensor.daily_electricity_history_xxxx` |
+| 总用电量 | `sensor.total_electricity_usage_xxxx` |
+| 总电费 | `sensor.total_electricity_charge_xxxx` |
+| 日用电历史 | `sensor.daily_electricity_history_xxxx` |
 | 本月电量 | `sensor.month_electricity_usage_xxxx` |
 | 本月电费 | `sensor.month_electricity_charge_xxxx` |
 | 本年电量 | `sensor.yearly_electricity_usage_xxxx` |
 | 本年电费 | `sensor.yearly_electricity_charge_xxxx` |
 
 其中 `xxxx` 是户号后四位。Home Assistant 可能会在实体 ID 冲突时自动追加后缀，请以实际生成的实体 ID 为准。
+设备名显示为 `95598-xxxx`。如果你之前已经创建过旧实体，HA 里的 `entity_id` 可能不会自动改名，需要删除旧实体后重新发现。
 
 分时细项默认不发布。需要谷、平、峰、尖实体时，设置：
 

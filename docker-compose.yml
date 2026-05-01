@@ -18,7 +18,4 @@ services:
     volumes:
       - ./data:/app/data
       - ./config:/app/config:ro
-    command: >-
-      xvfb-run -a --server-args="-screen 0 1920x1080x24"
-      python3 -m scripts.main
     init: true

@@ -69,4 +69,4 @@ RUN mkdir -p /app/data
 COPY scripts /app/scripts
 COPY config /app/config
 
-CMD ["python3", "-m", "scripts.main"]
+CMD ["xvfb-run", "-a", "--server-args=-screen 0 1920x1080x24", "python3", "-m", "scripts.main"]

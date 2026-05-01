@@ -35,6 +35,7 @@ from scripts.const import (
     YEARLY_TIP_USAGE_SENSOR_NAME,
     YEARLY_USAGE_SENSOR_NAME,
     YEARLY_VALLEY_USAGE_SENSOR_NAME,
+    SENSOR_FRIENDLY_LABELS,
 )
 
 
@@ -64,10 +65,18 @@ class SensorUpdater:
     def _device_payload(self, user_id: str):
         return {
             "identifiers": [f"sgcc_{user_id}"],
-            "name": f"SGCC {user_id[-4:]}",
+            "name": f"95598-{user_id[-4:]}",
             "manufacturer": "State Grid Scraper",
             "model": "sgcc_electricity_new",
         }
+
+    @staticmethod
+    def _sensor_friendly_label(sensor_name: str, user_id: str):
+        postfix = f"_{user_id[-4:]}"
+        return SENSOR_FRIENDLY_LABELS.get(
+            sensor_name.removeprefix("sensor.").removesuffix(postfix),
+            sensor_name.removeprefix("sensor.").replace("_", " "),
+        )
 
     def _mqtt_enabled(self) -> bool:
         return bool(self.mqtt_host)
@@ -151,8 +160,9 @@ class SensorUpdater:
         return f"{self.discovery_prefix}/sensor/{self._sensor_object_id(sensor_name)}/config"
 
     def _publish_discovery(self, sensor_name: str, user_id: str, device_class: str, unit: str, icon: str, state_class: str):
+        friendly_name = self._sensor_friendly_label(sensor_name, user_id)
         payload = {
-            "name": sensor_name,
+            "name": friendly_name,
             "unique_id": sensor_name,
             "object_id": self._sensor_object_id(sensor_name),
             "state_topic": self._state_topic(sensor_name),

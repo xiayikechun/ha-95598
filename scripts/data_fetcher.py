@@ -67,7 +67,7 @@ class DataFetcher:
         self.data_persister = DataPersister(self.db, self.tou_price_resolver)
 
     def _init_db(self):
-        self.db_type = os.getenv("DB_TYPE", "None").lower()
+        self.db_type = os.getenv("DB_TYPE", "sqlite").lower()
         if self.db_type == 'sqlite':
             from scripts.support.db import SqliteDB
             self.db = SqliteDB()
@@ -223,7 +223,7 @@ class DataFetcher:
             input_elements[0].send_keys(self._account)
             logging.info(f"input_elements account : {self._account}\r")
             input_elements[1].send_keys(self._password)
-            logging.info(f"input_elements password : {self._password}\r")
+            logging.info("input_elements password : ********\r")
 
             # click login button
             self._click_button(driver, By.CLASS_NAME, "el-button.el-button--primary")
