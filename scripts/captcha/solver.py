@@ -250,6 +250,16 @@ class PointClickImageSolver:
                 if 15 <= width <= 120 and 15 <= height <= 120 and area > 100 and not in_watermark_zone:
                     raw_boxes.append(box)
 
+        gray = np.array(bg_image.convert("L"))
+        edge_mask = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 40, 120) > 0
+        for box in self.connected_boxes(edge_mask, min_area=30):
+            left, top, right, bottom, area = box
+            width = right - left
+            height = bottom - top
+            in_watermark_zone = left > bg_image.width - 90 and top > bg_image.height - 45
+            if 12 <= width <= 120 and 12 <= height <= 120 and area > 30 and not in_watermark_zone:
+                raw_boxes.append(box)
+
         unique_boxes = []
         for box in raw_boxes:
             if not any(
@@ -295,7 +305,7 @@ class PointClickImageSolver:
         scale = min((size - 8) / max(image.width, 1), (size - 8) / max(image.height, 1))
         resized = image.resize(
             (max(1, int(round(image.width * scale))), max(1, int(round(image.height * scale)))),
-            Image.Resampling.BILINEAR,
+            Image.Resampling.NEAREST,
         )
         canvas = Image.new("L", (size, size), 0)
         offset = ((size - resized.width) // 2, (size - resized.height) // 2)
@@ -314,6 +324,16 @@ class PointClickImageSolver:
         offset = ((size - resized.width) // 2, (size - resized.height) // 2)
         canvas.paste(resized, offset)
         return np.array(canvas, dtype=np.float32) / 255.0
+
+    @staticmethod
+    def normalize_edge_map(image: Image.Image, size: int = 96) -> np.ndarray:
+        trimmed = PointClickImageSolver.trim_nonwhite_border(image, threshold=245, padding=4).convert("L")
+        array = np.array(trimmed)
+        if array.size == 0:
+            return np.zeros((size, size), dtype=bool)
+        blurred = cv2.GaussianBlur(array, (3, 3), 0)
+        edges = cv2.Canny(blurred, 35, 120) > 0
+        return PointClickImageSolver.normalize_mask(edges, size=size)
 
     def score_icon_match(self, target_mask: np.ndarray, candidate_mask: np.ndarray) -> float:
         if target_mask.size == 0 or candidate_mask.size == 0 or not target_mask.any() or not candidate_mask.any():
@@ -382,6 +402,22 @@ class PointClickImageSolver:
                 best = score
         return best
 
+    def score_edge_match(self, target_image: Image.Image, candidate_image: Image.Image) -> float:
+        target = self.normalize_edge_map(target_image, size=112)
+        candidate = self.normalize_edge_map(candidate_image, size=112)
+        if target.size == 0 or candidate.size == 0 or not target.any() or not candidate.any():
+            return 0.0
+        candidate_image_pil = Image.fromarray((candidate.astype("uint8") * 255), mode="L")
+        best = 0.0
+        for angle in self.ROTATION_ANGLES:
+            rotated = candidate_image_pil.rotate(angle, expand=False, resample=Image.Resampling.NEAREST, fillcolor=0)
+            rotated_mask = np.array(rotated) > 128
+            intersection = np.logical_and(target, rotated_mask).sum()
+            union = np.logical_or(target, rotated_mask).sum()
+            if union:
+                best = max(best, float(intersection / union))
+        return best
+
     def combined_match_score(
         self,
         target_image: Image.Image,
@@ -394,6 +430,7 @@ class PointClickImageSolver:
         icon_score = self.score_icon_match(target_mask, candidate_mask)
         shape_score = self.score_shape_match(target_mask, candidate_mask)
         visual_score = self.score_visual_match(target_image, candidate_image)
+        edge_score = self.score_edge_match(target_image, candidate_image)
         target_width = target_box[2] - target_box[0]
         target_height = target_box[3] - target_box[1]
         candidate_width = candidate_box[2] - candidate_box[0]
@@ -402,10 +439,30 @@ class PointClickImageSolver:
         height_ratio = min(target_height, candidate_height) / max(target_height, candidate_height, 1)
         size_score = (width_ratio + height_ratio) / 2.0
         if min(target_width, target_height) >= self.COMPLEX_ICON_SIZE_THRESHOLD:
-            return (visual_score * 0.45) + (icon_score * 0.2) + (shape_score * 0.25) + (size_score * 0.1)
-        return (visual_score * 0.2) + (icon_score * 0.7) + (shape_score * 0.05) + (size_score * 0.05)
+            return (
+                (visual_score * 0.22)
+                + (icon_score * 0.16)
+                + (shape_score * 0.22)
+                + (edge_score * 0.30)
+                + (size_score * 0.10)
+            )
+        return (
+            (visual_score * 0.15)
+            + (icon_score * 0.60)
+            + (shape_score * 0.05)
+            + (edge_score * 0.15)
+            + (size_score * 0.05)
+        )
 
-    def ranked_solutions_from_images(self, answer_image: Image.Image, bg_image: Image.Image, limit: int = 3):
+    def ranked_solutions_from_images(
+        self,
+        answer_image: Image.Image,
+        bg_image: Image.Image,
+        limit: int = 3,
+        min_average_score: float = 0.68,
+        min_point_score: float = 0.55,
+        min_score_gap: float = 0.03,
+    ):
         target_boxes = self.segment_answer_icons(answer_image)
         candidates = self.find_click_candidates(bg_image)
         logging.info(
@@ -446,6 +503,22 @@ class PointClickImageSolver:
                 )
             top_matches.append(sorted(scores, key=lambda item: item[0], reverse=True)[:10])
 
+        for index, matches in enumerate(top_matches):
+            if len(matches) < 2:
+                continue
+            best_score = matches[0][0]
+            second_score = matches[1][0]
+            if best_score - second_score < min_score_gap:
+                logging.info(
+                    "Rejected point-click target %s: ambiguous scores best=%.3f second=%.3f gap=%.3f below threshold %.3f",
+                    index,
+                    best_score,
+                    second_score,
+                    best_score - second_score,
+                    min_score_gap,
+                )
+                return []
+
         ranked = []
 
         def search(index: int, used: set, score_sum: float, chosen: list):
@@ -470,7 +543,22 @@ class PointClickImageSolver:
         solutions = []
         for score_sum, chosen in ranked[:limit]:
             average_score = score_sum / len(chosen)
-            if average_score < 0.20:
+            min_score = min(score for score, _box in chosen)
+            if average_score < min_average_score:
+                logging.info(
+                    "Rejected point-click solution: average_score=%.3f below threshold %.3f, min_point_score=%.3f",
+                    average_score,
+                    min_average_score,
+                    min_score,
+                )
+                continue
+            if min_score < min_point_score:
+                logging.info(
+                    "Rejected point-click solution: min_point_score=%.3f below threshold %.3f, average_score=%.3f",
+                    min_score,
+                    min_point_score,
+                    average_score,
+                )
                 continue
             points = []
             for score, box in chosen:
@@ -490,4 +578,3 @@ class PointClickImageSolver:
             average_score,
         )
         return points
-

@@ -17,6 +17,18 @@ class TencentCaptchaHandler:
     """Tencent-specific adapter around the generic captcha solvers."""
 
     capture_element_image = staticmethod(capture_element_image)
+    POINT_CLICK_MAX_REFRESHES = 2
+    POINT_CLICK_REFRESH_KEYWORDS = (
+        "刷新",
+        "换一张",
+        "重试",
+        "换图",
+        "重载",
+        "看不清",
+        "reload",
+        "refresh",
+        "retry",
+    )
 
     def __init__(self, trace_dir, log_page_state, step_sleep, confirm_login_success):
         self._trace_dir = trace_dir
@@ -40,19 +52,43 @@ class TencentCaptchaHandler:
                   '.tencent-captcha-dy__warp',
                   '.tencent-captcha-dy__wrapper',
                   '.tencent-captcha__wrapper',
+                  '.tencent-captcha-dy__body-wrap',
+                  '.tencent-captcha-dy__image-area',
+                  '.tencent-captcha-dy__verify-bg',
+                  '.tencent-captcha-dy__verify-bg-img',
                   '[class*="tencent-captcha-dy__content"]'
                 ];
-                const nodes = selectors.flatMap((selector) => Array.from(document.querySelectorAll(selector)));
-                return nodes.find((el) => {
+                const visible = (el, doc) => {
                   const rect = el.getBoundingClientRect();
-                  const style = window.getComputedStyle(el);
+                  const style = doc.defaultView.getComputedStyle(el);
                   const inViewport = rect.bottom > 0 && rect.right > 0
-                    && rect.top < window.innerHeight && rect.left < window.innerWidth;
+                    && rect.top < doc.defaultView.innerHeight && rect.left < doc.defaultView.innerWidth;
                   return rect.width > 40 && rect.height > 40
                     && style.display !== 'none'
                     && style.visibility !== 'hidden'
                     && inViewport;
-                }) || null;
+                };
+                const search = (doc) => {
+                  const nodes = selectors.flatMap((selector) => Array.from(doc.querySelectorAll(selector)));
+                  const found = nodes.find((el) => visible(el, doc));
+                  if (found) {
+                    return found;
+                  }
+                  const frames = Array.from(doc.querySelectorAll('iframe,frame'));
+                  for (const frame of frames) {
+                    try {
+                      const child = frame.contentDocument;
+                      if (child) {
+                        const nested = search(child);
+                        if (nested) {
+                          return nested;
+                        }
+                      }
+                    } catch (err) {}
+                  }
+                  return null;
+                };
+                return search(document);
                 """
             )
         except Exception:
@@ -69,24 +105,44 @@ class TencentCaptchaHandler:
                 const selectors = arguments[1];
                 const minWidth = arguments[2];
                 const minHeight = arguments[3];
-                const nodes = selectors.flatMap((selector) => Array.from(root.querySelectorAll(selector)));
-                return nodes
-                  .filter((el) => {
-                    const rect = el.getBoundingClientRect();
-                    const style = window.getComputedStyle(el);
-                    const inViewport = rect.bottom > 0 && rect.right > 0
-                      && rect.top < window.innerHeight && rect.left < window.innerWidth;
-                    return rect.width >= minWidth
-                      && rect.height >= minHeight
-                      && style.display !== 'none'
-                      && style.visibility !== 'hidden'
-                      && inViewport;
-                  })
-                  .sort((a, b) => {
-                    const ar = a.getBoundingClientRect();
-                    const br = b.getBoundingClientRect();
-                    return (br.width * br.height) - (ar.width * ar.height);
-                  })[0] || null;
+                const search = (node) => {
+                  const doc = node.ownerDocument || node;
+                  const nodes = selectors.flatMap((selector) => Array.from(node.querySelectorAll(selector)));
+                  const visible = nodes
+                    .filter((el) => {
+                      const rect = el.getBoundingClientRect();
+                      const style = doc.defaultView.getComputedStyle(el);
+                      const inViewport = rect.bottom > 0 && rect.right > 0
+                        && rect.top < doc.defaultView.innerHeight && rect.left < doc.defaultView.innerWidth;
+                      return rect.width >= minWidth
+                        && rect.height >= minHeight
+                        && style.display !== 'none'
+                        && style.visibility !== 'hidden'
+                        && inViewport;
+                    })
+                    .sort((a, b) => {
+                      const ar = a.getBoundingClientRect();
+                      const br = b.getBoundingClientRect();
+                      return (br.width * br.height) - (ar.width * ar.height);
+                    });
+                  if (visible.length > 0) {
+                    return visible[0];
+                  }
+                  const frames = Array.from(node.querySelectorAll('iframe,frame'));
+                  for (const frame of frames) {
+                    try {
+                      const child = frame.contentDocument;
+                      if (child) {
+                        const nested = search(child);
+                        if (nested) {
+                          return nested;
+                        }
+                      }
+                    } catch (err) {}
+                  }
+                  return null;
+                };
+                return search(root);
                 """,
                 widget,
                 selectors,
@@ -101,10 +157,46 @@ class TencentCaptchaHandler:
             return driver.execute_script(
                 """
                 const textOf = (selector) => {
-                  const el = document.querySelector(selector);
-                  return el ? (el.innerText || el.textContent || '').trim() : '';
+                  const docs = [document];
+                  const seen = new Set();
+                  while (docs.length) {
+                    const doc = docs.pop();
+                    if (!doc || seen.has(doc)) continue;
+                    seen.add(doc);
+                    const el = doc.querySelector(selector);
+                    if (el) {
+                      return (el.innerText || el.textContent || '').trim();
+                    }
+                    Array.from(doc.querySelectorAll('iframe,frame')).forEach((frame) => {
+                      try {
+                        if (frame.contentDocument) {
+                          docs.push(frame.contentDocument);
+                        }
+                      } catch (err) {}
+                    });
+                  }
+                  return '';
                 };
-                const exists = (selector) => !!document.querySelector(selector);
+                const exists = (selector) => {
+                  const docs = [document];
+                  const seen = new Set();
+                  while (docs.length) {
+                    const doc = docs.pop();
+                    if (!doc || seen.has(doc)) continue;
+                    seen.add(doc);
+                    if (doc.querySelector(selector)) {
+                      return true;
+                    }
+                    Array.from(doc.querySelectorAll('iframe,frame')).forEach((frame) => {
+                      try {
+                        if (frame.contentDocument) {
+                          docs.push(frame.contentDocument);
+                        }
+                      } catch (err) {}
+                    });
+                  }
+                  return false;
+                };
                 const prompt =
                   textOf('.tencent-captcha-dy__header-text') ||
                   textOf('.tencent-captcha-dy__question') ||
@@ -224,6 +316,151 @@ class TencentCaptchaHandler:
         except Exception:
             pass
 
+    def _click_point_click_refresh(self, driver) -> bool:
+        try:
+            widget = self._get_visible_widget(driver)
+            if not widget:
+                return False
+            refresh = driver.execute_script(
+                """
+                const root = arguments[0];
+                const keywords = arguments[1];
+                const visible = (el, doc) => {
+                  if (!el) return false;
+                  const rect = el.getBoundingClientRect();
+                  const view = doc.defaultView;
+                  const style = view.getComputedStyle(el);
+                  return rect.width >= 10 && rect.height >= 10
+                    && style.display !== 'none'
+                    && style.visibility !== 'hidden'
+                    && style.opacity !== '0';
+                };
+                const textOf = (el) => {
+                  const attrs = [
+                    el.innerText || '',
+                    el.textContent || '',
+                    el.getAttribute('aria-label') || '',
+                    el.getAttribute('title') || '',
+                    el.getAttribute('alt') || '',
+                    el.className || '',
+                    el.id || ''
+                  ].join(' ');
+                  return attrs.trim();
+                };
+                const isKeywordMatch = (el) => {
+                  const text = textOf(el);
+                  return keywords.some((keyword) => text.includes(keyword));
+                };
+                const clickElement = (el) => {
+                  if (!el) return false;
+                  const target = el.closest('button,[role="button"],a,[class*="btn"],[class*="refresh"]') || el;
+                  try {
+                    target.click();
+                    return true;
+                  } catch (err) {
+                    return false;
+                  }
+                };
+                const searchDoc = (doc) => {
+                  const view = doc.defaultView;
+                  const selectors = [
+                    'button',
+                    '[role="button"]',
+                    'a',
+                    '[class*="btn"]',
+                    '[class*="refresh"]',
+                    '[aria-label]',
+                    '[title]',
+                    'svg',
+                    'path',
+                    'i',
+                    'span',
+                    'div'
+                  ];
+                  const nodes = selectors.flatMap((selector) => Array.from(doc.querySelectorAll(selector)));
+                  const keywordNode = nodes.find((el) => visible(el, doc) && isKeywordMatch(el));
+                  if (keywordNode && clickElement(keywordNode)) {
+                    return true;
+                  }
+                  const clickable = nodes
+                    .filter((el) => visible(el, doc))
+                    .filter((el) => {
+                      const style = view.getComputedStyle(el);
+                      const rect = el.getBoundingClientRect();
+                      const nearBottomRight = rect.right > view.innerWidth - 120 && rect.bottom > view.innerHeight - 120;
+                      const isSmall = rect.width <= 80 && rect.height <= 80;
+                      const hasPointer = style.cursor === 'pointer' || el.onclick || el.getAttribute('role') === 'button';
+                      return nearBottomRight && isSmall && (hasPointer || el.tagName === 'BUTTON' || el.tagName === 'A');
+                    })
+                    .sort((a, b) => {
+                      const ar = a.getBoundingClientRect();
+                      const br = b.getBoundingClientRect();
+                      const ad = Math.abs((ar.right + ar.left) / 2 - view.innerWidth) + Math.abs((ar.bottom + ar.top) / 2 - view.innerHeight);
+                      const bd = Math.abs((br.right + br.left) / 2 - view.innerWidth) + Math.abs((br.bottom + br.top) / 2 - view.innerHeight);
+                      return ad - bd;
+                    })[0];
+                  if (clickable && clickElement(clickable)) {
+                    return true;
+                  }
+                  const rect = root.getBoundingClientRect();
+                  const x = Math.max(rect.right - 22, rect.left + 1);
+                  const y = Math.max(rect.bottom - 22, rect.top + 1);
+                  const point = doc.elementFromPoint(x, y);
+                  if (!point) {
+                    return false;
+                  }
+                  const ancestor = point.closest('button,[role="button"],a,[class*="btn"],[class*="refresh"]') || point;
+                  return clickElement(ancestor);
+                };
+                const searchFrames = (doc) => {
+                  if (searchDoc(doc)) {
+                    return true;
+                  }
+                  const frames = Array.from(doc.querySelectorAll('iframe,frame'));
+                  for (const frame of frames) {
+                    try {
+                      const child = frame.contentDocument;
+                      if (child && searchFrames(child)) {
+                        return true;
+                      }
+                    } catch (err) {}
+                  }
+                  return false;
+                };
+                return searchFrames(root.ownerDocument || document);
+                """,
+                widget,
+                list(self.POINT_CLICK_REFRESH_KEYWORDS),
+            )
+            if refresh:
+                logging.info("Clicked Tencent point-click captcha refresh button.")
+                time.sleep(random.uniform(0.8, 1.4))
+                return True
+        except Exception as exc:
+            logging.info("Failed to click Tencent point-click refresh button: %s", exc)
+        try:
+            widget = self._get_visible_widget(driver)
+            if not widget:
+                return False
+            rect = widget.rect
+            x_offset = int((rect.get("width", 0) / 2) - 20)
+            y_offset = int((rect.get("height", 0) / 2) - 20)
+            ActionChains(driver).move_to_element_with_offset(widget, x_offset, y_offset).click().perform()
+            logging.info("Clicked Tencent point-click captcha refresh fallback area.")
+            time.sleep(random.uniform(0.8, 1.4))
+            return True
+        except Exception as exc:
+            logging.info("Failed to click Tencent point-click refresh fallback area: %s", exc)
+        return False
+
+    @staticmethod
+    def _save_point_click_assets(trace_dir, answer_image, bg_image, suffix: str) -> None:
+        answer_path = trace_dir / f"tencent_point_click_answer_{suffix}.png"
+        bg_path = trace_dir / f"tencent_point_click_bg_{suffix}.png"
+        answer_image.save(answer_path)
+        bg_image.save(bg_path)
+        logging.info("Saved Tencent point-click assets to %s and %s", answer_path, bg_path)
+
     def solve_point_click_captcha(self, driver) -> bool:
         trace_dir = self._trace_dir()
         answer_image = None
@@ -233,86 +470,56 @@ class TencentCaptchaHandler:
             if info.get("mode") != "point_click":
                 return False
 
-            widget_element = WebDriverWait(driver, 5).until(
-                lambda _driver: self._get_visible_widget(_driver)
-            )
-            answer_element = WebDriverWait(driver, 5).until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, ".tencent-captcha-dy__header-answer img"))
-            )
-            bg_element = WebDriverWait(driver, 5).until(
-                lambda _driver: self.get_visible_descendant(
-                    _driver,
-                    [
-                        ".tencent-captcha-dy__point-area",
-                        ".tencent-captcha-dy__click-type-wrap",
-                        ".tencent-captcha-dy__verify-bg-img",
-                        ".tencent-captcha-dy__verify-bg",
-                        ".tencent-captcha-dy__image-area",
-                    ],
-                    min_width=80,
-                    min_height=80,
+            for attempt in range(self.POINT_CLICK_MAX_REFRESHES + 1):
+                try:
+                    answer_element = WebDriverWait(driver, 5).until(
+                        EC.presence_of_element_located((By.CSS_SELECTOR, ".tencent-captcha-dy__header-answer img"))
+                    )
+                    bg_element = WebDriverWait(driver, 5).until(
+                        lambda _driver: self.get_visible_descendant(
+                            _driver,
+                            [
+                                ".tencent-captcha-dy__point-area",
+                                ".tencent-captcha-dy__click-type-wrap",
+                                ".tencent-captcha-dy__verify-bg-img",
+                                ".tencent-captcha-dy__verify-bg",
+                                ".tencent-captcha-dy__image-area",
+                            ],
+                            min_width=80,
+                            min_height=80,
+                        )
+                        or False
+                    )
+                except Exception as exc:
+                    logging.info("Point-click captcha elements not ready on attempt %s: %s", attempt, exc)
+                    self.capture_state(driver, f"tencent_point_click_elements_not_ready_{attempt}")
+                    if attempt < self.POINT_CLICK_MAX_REFRESHES and self._click_point_click_refresh(driver):
+                        continue
+                    return False
+                answer_image = self._point_click_solver.trim_nonwhite_border(
+                    Image.open(BytesIO(self.capture_element_image(driver, answer_element))).convert("RGB"),
+                    threshold=245,
+                    padding=4,
                 )
-            )
-            widget_image = Image.open(BytesIO(self.capture_element_image(driver, widget_element))).convert("RGB")
-            bg_image = Image.open(BytesIO(self.capture_element_image(driver, bg_element))).convert("RGB")
-            widget_rect = widget_element.rect
-            bg_rect = bg_element.rect
-            widget_scale_x = widget_image.width / widget_rect["width"]
-            widget_scale_y = widget_image.height / widget_rect["height"]
-            candidate_box = (
-                int(round((bg_rect["x"] - widget_rect["x"]) * widget_scale_x)),
-                int(round((bg_rect["y"] - widget_rect["y"]) * widget_scale_y)),
-                int(round((bg_rect["x"] - widget_rect["x"] + bg_rect["width"]) * widget_scale_x)),
-                int(round((bg_rect["y"] - widget_rect["y"] + bg_rect["height"]) * widget_scale_y)),
-            )
-            ocr_points = self._point_click_solver.solve_widget_ocr(widget_image, candidate_box)
-            if ocr_points:
-                bg_scale_x = bg_rect["width"] / bg_image.width
-                bg_scale_y = bg_rect["height"] / bg_image.height
-                for x, y in ocr_points:
-                    x_offset = int((x * bg_scale_x) - (bg_rect["width"] / 2))
-                    y_offset = int((y * bg_scale_y) - (bg_rect["height"] / 2))
-                    ActionChains(driver).move_to_element_with_offset(
-                        bg_element, x_offset, y_offset
-                    ).pause(random.uniform(0.05, 0.15)).click().perform()
-                    time.sleep(random.uniform(0.25, 0.55))
-                confirm = WebDriverWait(driver, 5).until(
-                    EC.presence_of_element_located((By.CSS_SELECTOR, ".tencent-captcha-dy__verify-confirm-btn"))
-                )
-                WebDriverWait(driver, 5).until(
-                    lambda _driver: "disabled" not in (confirm.get_attribute("class") or "")
-                )
-                driver.execute_script("arguments[0].click();", confirm)
-                self._step_sleep(driver, "after_tencent_point_click_submit")
-                success = self._confirm_login_success(driver) or not self.has_captcha(driver)
-                if success:
-                    return True
+                bg_image = Image.open(BytesIO(self.capture_element_image(driver, bg_element))).convert("RGB")
+                solutions = self._point_click_solver.ranked_solutions_from_images(answer_image, bg_image, limit=1)
+                if not solutions:
+                    self._save_point_click_assets(trace_dir, answer_image, bg_image, f"low_confidence_{attempt}")
+                    if attempt < self.POINT_CLICK_MAX_REFRESHES and self._click_point_click_refresh(driver):
+                        self.capture_state(driver, f"tencent_point_click_refresh_{attempt + 1}")
+                        continue
+                    return False
 
-            answer_image = self._point_click_solver.trim_nonwhite_border(
-                Image.open(BytesIO(self.capture_element_image(driver, answer_element))).convert("RGB"),
-                threshold=245,
-                padding=4,
-            )
-            bg_image = Image.open(BytesIO(self.capture_element_image(driver, bg_element))).convert("RGB")
-            solutions = self._point_click_solver.ranked_solutions_from_images(answer_image, bg_image, limit=3)
-            if not solutions:
-                answer_path = trace_dir / "tencent_point_click_answer_failed.png"
-                bg_path = trace_dir / "tencent_point_click_bg_failed.png"
-                answer_image.save(answer_path)
-                bg_image.save(bg_path)
-                logging.info("Saved Tencent point-click failure assets to %s and %s", answer_path, bg_path)
-                return False
-
-            bg_rect = bg_element.rect
-            x_scale = bg_rect["width"] / bg_image.width
-            y_scale = bg_rect["height"] / bg_image.height
-            for solution_index, (average_score, points) in enumerate(solutions, start=1):
+                average_score, points = solutions[0]
                 logging.info(
-                    "Trying point-click image solution #%s: points=%s average_score=%.3f",
-                    solution_index,
+                    "Trying point-click image solution after %s refresh(es): points=%s average_score=%.3f",
+                    attempt,
                     [(round(x, 1), round(y, 1), round(score, 3)) for x, y, score in points],
                     average_score,
                 )
+                bg_rect = bg_element.rect
+                x_scale = bg_rect["width"] / bg_image.width
+                y_scale = bg_rect["height"] / bg_image.height
                 for x, y, _score in points:
                     x_offset = int((x * x_scale) - (bg_rect["width"] / 2))
                     y_offset = int((y * y_scale) - (bg_rect["height"] / 2))
@@ -332,42 +539,7 @@ class TencentCaptchaHandler:
                 success = self._confirm_login_success(driver) or not self.has_captcha(driver)
                 if success:
                     return True
-                if solution_index < len(solutions) and self.has_captcha(driver):
-                    logging.info("Point-click image solution #%s failed, retrying next ranked solution.", solution_index)
-                    self.capture_state(driver, f"tencent_point_click_retry_{solution_index}")
-                    answer_element = WebDriverWait(driver, 5).until(
-                        EC.presence_of_element_located((By.CSS_SELECTOR, ".tencent-captcha-dy__header-answer img"))
-                    )
-                    bg_element = WebDriverWait(driver, 5).until(
-                        lambda _driver: self.get_visible_descendant(
-                            _driver,
-                            [
-                                ".tencent-captcha-dy__point-area",
-                                ".tencent-captcha-dy__click-type-wrap",
-                                ".tencent-captcha-dy__verify-bg-img",
-                                ".tencent-captcha-dy__verify-bg",
-                                ".tencent-captcha-dy__image-area",
-                            ],
-                            min_width=80,
-                            min_height=80,
-                        )
-                    )
-                    answer_image = self._point_click_solver.trim_nonwhite_border(
-                        Image.open(BytesIO(self.capture_element_image(driver, answer_element))).convert("RGB"),
-                        threshold=245,
-                        padding=4,
-                    )
-                    bg_image = Image.open(BytesIO(self.capture_element_image(driver, bg_element))).convert("RGB")
-                    bg_rect = bg_element.rect
-                    x_scale = bg_rect["width"] / bg_image.width
-                    y_scale = bg_rect["height"] / bg_image.height
-                    continue
-
-                answer_path = trace_dir / "tencent_point_click_answer_failed.png"
-                bg_path = trace_dir / "tencent_point_click_bg_failed.png"
-                answer_image.save(answer_path)
-                bg_image.save(bg_path)
-                logging.info("Saved Tencent point-click post-click failure assets to %s and %s", answer_path, bg_path)
+                self._save_point_click_assets(trace_dir, answer_image, bg_image, f"post_click_failed_{attempt}")
                 return False
             return False
         except Exception as exc:
