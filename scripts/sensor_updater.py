@@ -73,9 +73,10 @@ class SensorUpdater:
     @staticmethod
     def _sensor_friendly_label(sensor_name: str, user_id: str):
         postfix = f"_{user_id[-4:]}"
+        sensor_name_base = sensor_name.removeprefix("sensor.").removesuffix(postfix)
         return SENSOR_FRIENDLY_LABELS.get(
-            sensor_name.removeprefix("sensor.").removesuffix(postfix),
-            sensor_name.removeprefix("sensor.").replace("_", " "),
+            f"sensor.{sensor_name_base}",
+            sensor_name_base.replace("_", " "),
         )
 
     def _mqtt_enabled(self) -> bool:
