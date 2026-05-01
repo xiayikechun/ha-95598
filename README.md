@@ -58,7 +58,7 @@ MQTT_HOST=""
 使用已发布镜像：
 
 ```env
-IMAGE="ghcr.io/<你的 GitHub 用户名或组织名>/ha-95598:latest"
+IMAGE="ghcr.io/renxiaoyaoo/ha-95598:latest"
 ```
 
 ```bash

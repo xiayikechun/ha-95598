@@ -2,7 +2,7 @@ services:
   ha-95598:
     env_file:
       - .env
-    image: ${IMAGE:-ghcr.io/your-github-user-or-org/ha-95598:latest}
+    image: ${IMAGE:-ghcr.io/renxiaoyaoo/ha-95598:latest}
     container_name: ha-95598
     extra_hosts:
       - "host.docker.internal:host-gateway"
