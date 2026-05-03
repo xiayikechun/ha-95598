@@ -138,6 +138,8 @@ Home Assistant 能源面板可以这样配置：
 
 `sensor.daily_electricity_history_xxxx` 的属性里包含最近 90 天真实日期数据，可用于 `apexcharts-card`。其中 `xxxx` 是户号后四位，请按实际实体 ID 替换。
 
+完整示例和效果图放在 [examples/energy-dashboard](examples/energy-dashboard/)。里面包含可直接参考的图表 YAML、Home Assistant 能源面板截图和实体展示截图。
+
 下面是最小示例，前提是已经安装 `apexcharts-card`，并且该实体属性里存在 `series` 列表：
 
 ```yaml

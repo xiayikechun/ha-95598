@@ -13,6 +13,8 @@ ARG APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
 ARG APT_SCHEME=https
 ARG APT_FALLBACK_MIRROR=deb.debian.org
 ARG APT_FALLBACK_SCHEME=https
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG PIP_TRUSTED_HOST=pypi.tuna.tsinghua.edu.cn
 ENV VERSION=${VERSION}
 ENV PYTHON_IN_DOCKER='PYTHON_IN_DOCKER'
 
@@ -56,6 +58,8 @@ RUN cd /tmp \
     --no-cache-dir \
     --retries 10 \
     --timeout 120 \
+    --index-url "${PIP_INDEX_URL}" \
+    --trusted-host "${PIP_TRUSTED_HOST}" \
     -r requirements.txt \
     && rm -rf /tmp/* \
     && pip cache purge \

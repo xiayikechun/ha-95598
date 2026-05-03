@@ -1,4 +1,5 @@
 import logging
+import re
 from functools import lru_cache
 from io import BytesIO
 
@@ -45,7 +46,7 @@ class PointClickImageSolver:
     """Solve point-click captchas from answer and candidate images."""
 
     ROTATION_ANGLES = (-180, -90, -45, -30, -20, -10, 0, 10, 20, 30, 45, 90, 180)
-    COMPLEX_ICON_SIZE_THRESHOLD = 28
+    COMPLEX_ICON_SIZE_THRESHOLD = 22
 
     @staticmethod
     @lru_cache(maxsize=1)
@@ -163,6 +164,150 @@ class PointClickImageSolver:
         token = token.replace("O", "0")
         token = token.replace("o", "0")
         return token
+
+    @staticmethod
+    def is_digit_like_token(token: str) -> bool:
+        return bool(re.fullmatch(r"[0-9]+", token or ""))
+
+    @staticmethod
+    def token_aliases(token: str) -> set[str]:
+        token = (token or "").strip()
+        aliases = {token}
+        if token == "0":
+            aliases.update({"0", "O", "o"})
+        elif token == "1":
+            aliases.update({"1", "l", "I", "i"})
+        elif token == "6":
+            aliases.update({"6", "G", "g"})
+        elif token == "8":
+            aliases.update({"8", "B", "b"})
+        return aliases
+
+    def solve_widget_mixed_ocr(self, answer_image: Image.Image, bg_image: Image.Image, candidate_box):
+        det, ocr = self._load_ddddocr()
+        if not det or not ocr:
+            return []
+
+        answer_bytes = BytesIO()
+        answer_image.save(answer_bytes, format="PNG")
+        answer_boxes = det.detection(answer_bytes.getvalue()) or []
+        bg_bytes = BytesIO()
+        bg_image.save(bg_bytes, format="PNG")
+        candidate_boxes = det.detection(bg_bytes.getvalue()) or []
+
+        if not answer_boxes or not candidate_boxes:
+            logging.info("ddddocr detection returned no boxes for mixed point-click captcha.")
+            return []
+
+        answer_boxes = [box for box in answer_boxes if box[1] < 45]
+
+        def classify_box(image: Image.Image, box):
+            crop = image.crop(tuple(box))
+            buf = BytesIO()
+            crop.save(buf, format="PNG")
+            return self.normalize_ocr_token(ocr.classification(buf.getvalue()))
+
+        answer_tokens = []
+        for box in sorted(answer_boxes, key=lambda item: item[0]):
+            token = classify_box(answer_image, box)
+            if token in {"", "请", "点", "击", "次", "点击"}:
+                continue
+            kind = "digit" if self.is_digit_like_token(token) else "icon"
+            answer_tokens.append((token, kind, box))
+
+        candidate_tokens = []
+        for box in sorted(candidate_boxes, key=lambda item: (item[1], item[0])):
+            token = classify_box(bg_image, box)
+            candidate_tokens.append((token, box))
+
+        logging.info(
+            "Point-click mixed OCR tokens: answers=%s candidates=%s",
+            [(token, kind) for token, kind, _box in answer_tokens],
+            [(token, box) for token, box in candidate_tokens],
+        )
+
+        if len(answer_tokens) < 2 or len(candidate_tokens) < 3:
+            return []
+
+        top_matches = []
+        for token, kind, answer_box in answer_tokens:
+            target = self.expand_box(answer_box, 2, answer_image.width, answer_image.height)
+            target_image = answer_image.crop(target[:4])
+            target_mask = self.dark_mask(target_image, 130)
+            scores = []
+            for candidate_token, candidate_box_item in candidate_tokens:
+                if kind == "digit":
+                    candidate_norm = self.normalize_ocr_token(candidate_token)
+                    if candidate_norm not in self.token_aliases(token):
+                        continue
+                    score = 1.0 if candidate_norm == token else 0.92
+                else:
+                    candidate = self.expand_box(candidate_box_item, 3, bg_image.width, bg_image.height)
+                    candidate_image = bg_image.crop(candidate[:4])
+                    candidate_mask = self.dark_mask(candidate_image, 100)
+                    score = self.combined_match_score(
+                        target_image,
+                        candidate_image,
+                        target_mask,
+                        candidate_mask,
+                        answer_box,
+                        candidate_box_item,
+                    )
+                scores.append((score, candidate_box_item))
+            if not scores:
+                return []
+            top_matches.append(sorted(scores, key=lambda item: item[0], reverse=True)[:10])
+
+        for index, matches in enumerate(top_matches):
+            if len(matches) < 2:
+                continue
+            best_score = matches[0][0]
+            second_score = matches[1][0]
+            if best_score - second_score < 0.03 and best_score < 0.80:
+                logging.info(
+                    "Rejected mixed OCR target %s: ambiguous scores best=%.3f second=%.3f gap=%.3f",
+                    index,
+                    best_score,
+                    second_score,
+                    best_score - second_score,
+                )
+                return []
+
+        ranked = []
+
+        def search(index: int, used: set, score_sum: float, chosen: list):
+            if index == len(top_matches):
+                ranked.append((score_sum, list(chosen)))
+                return
+            for score, box in top_matches[index]:
+                key = box[:4]
+                if key in used:
+                    continue
+                used.add(key)
+                chosen.append((score, box))
+                search(index + 1, used, score_sum + score, chosen)
+                chosen.pop()
+                used.remove(key)
+
+        search(0, set(), 0.0, [])
+        if not ranked:
+            return []
+        ranked.sort(key=lambda item: item[0], reverse=True)
+        solutions = []
+        for score_sum, chosen in ranked[:3]:
+            average_score = score_sum / len(chosen)
+            min_score = min(score for score, _box in chosen)
+            if average_score < 0.62:
+                continue
+            if min_score < 0.45:
+                continue
+            points = []
+            for _score, box in chosen:
+                center_x = (box[0] + box[2]) / 2 - candidate_box[0]
+                center_y = (box[1] + box[3]) / 2 - candidate_box[1]
+                points.append((center_x, center_y, _score))
+            solutions.append((average_score, points))
+        return solutions
 
     def solve_widget_ocr(self, widget_image: Image.Image, candidate_box):
         det, ocr = self._load_ddddocr()
@@ -459,9 +604,9 @@ class PointClickImageSolver:
         answer_image: Image.Image,
         bg_image: Image.Image,
         limit: int = 3,
-        min_average_score: float = 0.68,
-        min_point_score: float = 0.55,
-        min_score_gap: float = 0.03,
+        min_average_score: float = 0.42,
+        min_point_score: float = 0.20,
+        min_score_gap: float = 0.005,
     ):
         target_boxes = self.segment_answer_icons(answer_image)
         candidates = self.find_click_candidates(bg_image)
