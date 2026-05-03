@@ -34,7 +34,7 @@
   </tr>
 </table>
 
-详细配置和示例在 [examples/energy-dashboard](examples/energy-dashboard/)。
+详细配置和示例在 [examples/README.md](examples/README.md)。
 
 ## 功能
 
@@ -148,42 +148,7 @@ PUBLISH_TOU_DETAIL_SENSORS=true
 | 本月谷/平/峰/尖电量 | `sensor.month_valley_electricity_usage_xxxx` / `sensor.month_flat_electricity_usage_xxxx` / `sensor.month_peak_electricity_usage_xxxx` / `sensor.month_tip_electricity_usage_xxxx` |
 | 本年谷/平/峰/尖电量 | `sensor.yearly_valley_electricity_usage_xxxx` / `sensor.yearly_flat_electricity_usage_xxxx` / `sensor.yearly_peak_electricity_usage_xxxx` / `sensor.yearly_tip_electricity_usage_xxxx` |
 
-### 能源面板
-
-Home Assistant 能源面板可以这样配置：
-
-1. 打开 Home Assistant `设置` -> `仪表盘` -> `能源`。
-2. 在“电网输入的能源”选择 `sensor.total_electricity_usage_xxxx`。
-3. 成本跟踪选择“使用可跟踪总成本的实体”。
-4. 成本实体选择 `sensor.total_electricity_charge_xxxx`。
-5. “功率测量类型”可以先选“无供电传感器”。
-
-`sensor.total_electricity_usage_xxxx` 是累计电量，单位是 `kWh`，适合能源面板。`sensor.last_electricity_usage_xxxx` 是最新单日用电量，不适合作为能源面板的电网输入累计实体。
-
-### 日用电图表
-
-`sensor.daily_electricity_history_xxxx` 的属性里包含最近 90 天真实日期数据，可用于 `apexcharts-card`。其中 `xxxx` 是户号后四位，请按实际实体 ID 替换。
-
-完整示例和效果图放在 [examples/energy-dashboard](examples/energy-dashboard/)。里面包含可直接参考的图表 YAML、Home Assistant 能源面板截图和实体展示截图。
-
-下面是最小示例，前提是已经安装 `apexcharts-card`，并且该实体属性里存在 `series` 列表：
-
-```yaml
-type: custom:apexcharts-card
-header:
-  show: true
-  title: 日用电量
-graph_span: 90d
-span:
-  end: day
-series:
-  - entity: sensor.daily_electricity_history_xxxx
-    name: 用电量
-    type: column
-    data_generator: |
-      const series = entity.attributes.series || [];
-      return series.map((item) => [new Date(item.date).getTime(), item.usage]);
-```
+详细的 Home Assistant 能源面板配置、日用电图表 YAML 和效果图都放在 [examples/README.md](examples/README.md)。
 
 ## 数据和文件
 
