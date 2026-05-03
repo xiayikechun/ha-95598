@@ -12,13 +12,29 @@
 
 ## 效果预览
 
-先看效果，再看配置。
+<table>
+  <tr>
+    <td width="50%">
+      <a href="examples/energy-dashboard/每日电费与用电量.png">
+        <img src="examples/energy-dashboard/每日电费与用电量.png" alt="每日电费与用电量" width="100%" />
+      </a>
+    </td>
+    <td width="50%">
+      <a href="examples/energy-dashboard/实体.png">
+        <img src="examples/energy-dashboard/实体.png" alt="实体展示" width="100%" />
+      </a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <a href="examples/energy-dashboard/能源面板.png">
+        <img src="examples/energy-dashboard/能源面板.png" alt="能源面板" width="100%" />
+      </a>
+    </td>
+  </tr>
+</table>
 
-| 每日电费与用电量 | 能源面板 | 实体展示 |
-| --- | --- | --- |
-| [![每日电费与用电量](examples/energy-dashboard/每日电费与用电量.png)](examples/energy-dashboard/每日电费与用电量.png) | [![能源面板](examples/energy-dashboard/能源面板.png)](examples/energy-dashboard/能源面板.png) | [![实体展示](examples/energy-dashboard/实体.png)](examples/energy-dashboard/实体.png) |
-
-完整示例和参考配置在 [examples/energy-dashboard](examples/energy-dashboard/)。
+详细配置和示例在 [examples/energy-dashboard](examples/energy-dashboard/)。
 
 ## 功能
 
