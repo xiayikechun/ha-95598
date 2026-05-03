@@ -10,6 +10,16 @@
 
 项目基于 [ARC-MX/sgcc_electricity_new](https://github.com/ARC-MX/sgcc_electricity_new) 整理和重构，在此向原作者表达谢意和致敬。
 
+## 效果预览
+
+先看效果，再看配置。
+
+| 每日电费与用电量 | 能源面板 | 实体展示 |
+| --- | --- | --- |
+| [![每日电费与用电量](examples/energy-dashboard/每日电费与用电量.png)](examples/energy-dashboard/每日电费与用电量.png) | [![能源面板](examples/energy-dashboard/能源面板.png)](examples/energy-dashboard/能源面板.png) | [![实体展示](examples/energy-dashboard/实体.png)](examples/energy-dashboard/实体.png) |
+
+完整示例和参考配置在 [examples/energy-dashboard](examples/energy-dashboard/)。
+
 ## 功能
 
 - 自动同步国家电网 `95598` 账户数据。
