@@ -57,6 +57,7 @@ class DataFetcher:
             log_page_state=self._log_page_state,
             step_sleep=self._step_sleep,
         )
+        self._login_method = "unknown"
         self.tencent_captcha = TencentCaptchaHandler(
             trace_dir=self._trace_dir,
             log_page_state=self._log_page_state,
@@ -98,6 +99,14 @@ class DataFetcher:
 
     def _restore_session(self, driver) -> bool:
         return self.session_manager.restore(driver)
+
+    def _set_login_method(self, method: str) -> None:
+        self._login_method = method
+
+    def _log_login_success(self, driver) -> None:
+        logging.info("Login success via %s on %s", self._login_method, LOGIN_URL)
+        if driver is not None:
+            self._save_session(driver)
 
     def _progress_date(self) -> str:
         return datetime.now().strftime("%Y-%m-%d")
@@ -202,6 +211,7 @@ class DataFetcher:
         logging.info("Click the Agree option.\r")
         self._step_sleep(driver, "after_click_agree")
         if phone_code:
+            self._set_login_method("phone-code")
             self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[1]/div[1]/div[3]/span')
             input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
             input_elements[2].send_keys(self._account)
@@ -218,6 +228,7 @@ class DataFetcher:
             return True
         # 增加判空校验便于测试fallback
         elif self._password is not None and len(self._password) > 0:
+            self._set_login_method("password")
             # input username and password
             input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
             input_elements[0].send_keys(self._account)
@@ -287,6 +298,7 @@ class DataFetcher:
         """使用 fallback 登录"""
         fallback = os.getenv("LOGIN_FALLBACK")
         if fallback == 'qrcode':
+            self._set_login_method("qrcode")
             return self._qr_login(driver)
         return False
 
@@ -327,7 +339,7 @@ class DataFetcher:
             logging.info(f'qrcode check login wait[{self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT}] count[{i}]')
             time.sleep(self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT)
             if (driver.current_url != LOGIN_URL):
-                logging.info("qrcode Login success")
+                self._set_login_method("qrcode")
                 return True
             else:
                 error = self._get_error_message(driver, "//div[@class='sweepCodePic']//div[@class='erwBg']//p")
@@ -361,19 +373,20 @@ class DataFetcher:
 
         driver = self._get_webdriver()
         ErrorWatcher.instance().set_driver(driver)
+        self._set_login_method("unknown")
 
         self._step_sleep(driver, "after_webdriver_init")
         logging.info("Webdriver initialized.")
         updater = self.updater or SensorUpdater()
 
-        session_restored = False
         try:
             if self._restore_session(driver):
-                session_restored = True
+                self._set_login_method("restored-session")
                 logging.info("Skip interactive login because a valid session was restored.")
             else:
                 if self._login(driver):
-                    logging.info("login successed !")
+                    if self._login_method == "unknown":
+                        self._set_login_method("password")
                 else:
                     logging.info("login unsuccessed !")
                     raise Exception("login unsuccessed")
@@ -383,9 +396,7 @@ class DataFetcher:
             driver.quit()
             raise
 
-        logging.info(f"Login successfully on {LOGIN_URL}")
-        if not session_restored:
-            self._save_session(driver)
+        self._log_login_success(driver)
         self._step_sleep(driver, "after_login_success")
         logging.info(f"Try to get the userid list")
         user_id_list = self._get_user_ids(driver)
@@ -1172,9 +1183,6 @@ class DataFetcher:
 
             open_my_page()
             self.tencent_captcha.clear_overlay(driver)
-            # 刷新网页
-            driver.refresh()
-            self._step_sleep(driver, "after_refresh_user_list_page")
             WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
                 lambda d: not (d.current_url or "").startswith(LOGIN_URL)
             )
