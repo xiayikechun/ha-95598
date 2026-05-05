@@ -66,8 +66,8 @@ class SensorUpdater:
         return {
             "identifiers": [f"sgcc_{user_id}"],
             "name": f"95598-{user_id[-4:]}",
-            "manufacturer": "State Grid Scraper",
-            "model": "sgcc_electricity_new",
+            "manufacturer": "ha-95598",
+            "model": "ha-95598",
         }
 
     @staticmethod

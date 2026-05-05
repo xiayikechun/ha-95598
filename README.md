@@ -3,8 +3,12 @@
 把国家电网 `95598` 的电量、电费、余额和历史用电数据同步到 Home Assistant。
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Docker](https://img.shields.io/badge/docker-GHCR-2496ED.svg)](#docker-镜像)
+[![GHCR](https://img.shields.io/badge/image-ghcr.io%2Frenxiaoyaoo%2Fha--95598-2496ED.svg)](https://github.com/renxiaoyaoo/ha-95598/pkgs/container/ha-95598)
 [![Home Assistant](https://img.shields.io/badge/Home%20Assistant-MQTT%20Discovery-41BDF5.svg)](#home-assistant)
+[![Python](https://img.shields.io/badge/python-3.12-3776AB.svg)](Dockerfile)
+[![Docker Compose](https://img.shields.io/badge/deploy-Docker%20Compose-2496ED.svg)](docker-compose.image.yml)
+[![Platforms](https://img.shields.io/badge/platform-amd64%20%7C%20arm64-555.svg)](.github/workflows/docker-publish.yml)
+[![Data](https://img.shields.io/badge/storage-SQLite-003B57.svg)](#数据和文件)
 
 本项目会定时登录 [`95598`](https://95598.cn/)，获取余额、日/月/年用电量、电费和最近 90 天日历史，通过 MQTT Discovery 发布到 Home Assistant，并把结构化历史数据保存到本地 SQLite。
 
@@ -15,20 +19,20 @@
 <table>
   <tr>
     <td width="50%">
-      <a href="examples/energy-dashboard/每日电费与用电量.png">
-        <img src="examples/energy-dashboard/每日电费与用电量.png" alt="每日电费与用电量" width="100%" />
+      <a href="examples/energy-dashboard/daily-chart.png">
+        <img src="examples/energy-dashboard/daily-chart.png" alt="每日电费与用电量" width="100%" />
       </a>
     </td>
     <td width="50%">
-      <a href="examples/energy-dashboard/实体.png">
-        <img src="examples/energy-dashboard/实体.png" alt="实体展示" width="100%" />
+      <a href="examples/energy-dashboard/entities.png">
+        <img src="examples/energy-dashboard/entities.png" alt="实体展示" width="100%" />
       </a>
     </td>
   </tr>
   <tr>
     <td colspan="2">
-      <a href="examples/energy-dashboard/能源面板.png">
-        <img src="examples/energy-dashboard/能源面板.png" alt="能源面板" width="100%" />
+      <a href="examples/energy-dashboard/energy-panel.png">
+        <img src="examples/energy-dashboard/energy-panel.png" alt="能源面板" width="100%" />
       </a>
     </td>
   </tr>
@@ -199,10 +203,10 @@ docker compose -f docker-compose.dev.yml up -d --build ha-95598
 docker compose -f docker-compose.dev.yml logs -f ha-95598
 ```
 
-本地运行测试前，先准备 Python 依赖：
+本地运行测试建议使用 Python `3.12`，和 Docker 镜像保持一致：
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt pytest
 ```
 

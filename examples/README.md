@@ -9,9 +9,9 @@
 ### 里面有什么
 
 - [`chart.yaml`](energy-dashboard/chart.yaml)：每日电费 + 每日用电量的 `apexcharts-card` 配置。
-- [`每日电费与用电量.png`](energy-dashboard/每日电费与用电量.png)：图表效果图。
-- [`能源面板.png`](energy-dashboard/能源面板.png)：Home Assistant 能源面板配置参考。
-- [`实体.png`](energy-dashboard/实体.png)：实体名称和展示效果参考。
+- [`daily-chart.png`](energy-dashboard/daily-chart.png)：图表效果图。
+- [`energy-panel.png`](energy-dashboard/energy-panel.png)：Home Assistant 能源面板配置参考。
+- [`entities.png`](energy-dashboard/entities.png)：实体名称和展示效果参考。
 
 ### 怎么用
 
