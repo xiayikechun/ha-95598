@@ -30,6 +30,7 @@ def test_build_notifier_defaults_to_noop() -> None:
     os.environ.pop("NOTIFIER", None)
     os.environ.pop("TG_BOT_TOKEN", None)
     os.environ.pop("TG_CHAT_ID", None)
+    os.environ.pop("TG_API_BASE_URL", None)
     notifier = build_notifier()
     assert isinstance(notifier, NoopNotifier)
 
@@ -44,3 +45,23 @@ def test_telegram_notifier_sends_qr_code() -> None:
     notifier = TelegramNotifier(bot_token="test_token", chat_id="test_chat_id")
     assert notifier.send_qr_code(b"fake_png") is True
     assert requests_stub.calls[-1]["url"].endswith("/bottest_token/sendPhoto")
+
+
+def test_build_telegram_notifier_uses_custom_api_base_url() -> None:
+    os.environ["NOTIFIER"] = "telegram"
+    os.environ["TG_BOT_TOKEN"] = "test_token"
+    os.environ["TG_CHAT_ID"] = "test_chat_id"
+    os.environ["TG_API_BASE_URL"] = "https://tg-api.example.com/"
+    notifier = build_notifier()
+    assert isinstance(notifier, TelegramNotifier)
+    assert notifier.api_base == "https://tg-api.example.com/bottest_token"
+
+
+def test_build_telegram_notifier_accepts_api_base_domain_without_scheme() -> None:
+    os.environ["NOTIFIER"] = "telegram"
+    os.environ["TG_BOT_TOKEN"] = "test_token"
+    os.environ["TG_CHAT_ID"] = "test_chat_id"
+    os.environ["TG_API_BASE_URL"] = "tg-api.example.com"
+    notifier = build_notifier()
+    assert isinstance(notifier, TelegramNotifier)
+    assert notifier.api_base == "https://tg-api.example.com/bottest_token"

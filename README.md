@@ -249,6 +249,12 @@ data/login_qr_code.png
 
 它不会推送余额不足、每日账单摘要或每次同步成功通知。
 
+如果当前网络无法直连 `api.telegram.org`，可以在 `.env` 里配置 `TG_API_BASE_URL` 为你的 Telegram API 反代地址，例如：
+
+```env
+TG_API_BASE_URL="https://tg-api.example.com"
+```
+
 ### 点选验证码能不能稳定通过
 
 不能保证。

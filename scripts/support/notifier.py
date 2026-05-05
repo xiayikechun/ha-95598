@@ -28,10 +28,11 @@ class NoopNotifier:
 class TelegramNotifier:
     bot_token: str
     chat_id: str
+    api_base_url: str = "https://api.telegram.org"
 
     @property
     def api_base(self) -> str:
-        return f"https://api.telegram.org/bot{self.bot_token}"
+        return f"{self.api_base_url.rstrip('/')}/bot{self.bot_token}"
 
     def _send_message(self, text: str) -> bool:
         try:
@@ -88,6 +89,9 @@ def build_notifier() -> Notifier:
         token = (os.getenv("TG_BOT_TOKEN") or "").strip()
         chat_id = (os.getenv("TG_CHAT_ID") or "").strip()
         if token and chat_id:
-            return TelegramNotifier(bot_token=token, chat_id=chat_id)
+            api_base_url = (os.getenv("TG_API_BASE_URL") or "https://api.telegram.org").strip()
+            if not api_base_url.startswith(("http://", "https://")):
+                api_base_url = f"https://{api_base_url}"
+            return TelegramNotifier(bot_token=token, chat_id=chat_id, api_base_url=api_base_url)
         logging.warning("NOTIFIER=telegram but TG_BOT_TOKEN or TG_CHAT_ID is missing, notifications disabled.")
     return NoopNotifier()
