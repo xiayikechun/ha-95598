@@ -1201,8 +1201,9 @@ class DataFetcher:
                 return userid_list
 
             for option_index in range(option_count):
-                open_user_selector()
-                options = get_visible_user_options()
+                if option_index > 0:
+                    open_user_selector()
+                    options = get_visible_user_options()
                 if option_index >= len(options):
                     break
                 driver.execute_script("arguments[0].click();", options[option_index])
