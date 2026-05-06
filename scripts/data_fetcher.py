@@ -49,6 +49,7 @@ class DataFetcher:
         self.IGNORE_USER_ID = [user_id.strip() for user_id in os.getenv("IGNORE_USER_ID", "").split(",") if user_id.strip()]
         self.QR_CODE_LOGIN_WAIT_COUNT = int(os.getenv("QR_CODE_LOGIN_WAIT_COUNT", 7))
         self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT = int(os.getenv("QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT", 10))
+        self.QR_CODE_LOGIN_REFRESH_LIMIT = int(os.getenv("QR_CODE_LOGIN_REFRESH_LIMIT", 1))
         self.tou_price_resolver = TimeOfUsePriceResolver()
         self.page_tracer = PageTracer(DATA_DIR / "pages")
         self.session_manager = SessionManager(
@@ -304,58 +305,100 @@ class DataFetcher:
 
     def _qr_login(self, driver) -> bool:
         logging.info("qrcode login start")
-        # 切换验证码
         element = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
             EC.presence_of_element_located((By.CLASS_NAME, 'qr_code')))
         driver.execute_script("arguments[0].click();", element)
         logging.info("switch to qrcode mode")
 
         self._step_sleep(driver, "after_switch_to_qrcode_mode")
-        # 获取登录二维码
-        qrElement = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-            EC.visibility_of_element_located((By.XPATH, "//div[@class='sweepCodePic']//img")))
-        logging.info("find imgLogin element")
 
-        img_src = qrElement.get_attribute('src')
-
-        if img_src.startswith('data:image'):
-            base64_data = img_src.split(',')[1]
-            img_screenshot = base64.b64decode(base64_data)
-        else:
-          logging.info('qrcode img src not base64')
-          img_screenshot = qrElement.screenshot_as_png
-
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
         qr_code_path = DATA_DIR / "login_qr_code.png"
-        with open(qr_code_path, "wb") as f:
-            f.write(img_screenshot)
-            logging.info("save qrcode to %s", qr_code_path)
+        for refresh_index in range(self.QR_CODE_LOGIN_REFRESH_LIMIT + 1):
+            qrElement = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
+                EC.visibility_of_element_located((By.XPATH, "//div[@class='sweepCodePic']//img")))
+            logging.info("find imgLogin element")
 
-        if self.notifier.send_qr_code(img_screenshot):
-            logging.info("QRCode notification sent successfully.")
-        else:
-            logging.info("Please scan the local QR code file at %s", qr_code_path)
-        for i in range(1, self.QR_CODE_LOGIN_WAIT_COUNT + 1):
-            logging.info(f'qrcode check login wait[{self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT}] count[{i}]')
-            time.sleep(self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT)
-            if (driver.current_url != LOGIN_URL):
-                self._set_login_method("qrcode")
-                return True
+            img_src = qrElement.get_attribute('src')
+            if img_src.startswith('data:image'):
+                base64_data = img_src.split(',')[1]
+                img_screenshot = base64.b64decode(base64_data)
             else:
-                error = self._get_error_message(driver, "//div[@class='sweepCodePic']//div[@class='erwBg']//p")
-                if error is not None:
-                    logging.error(f'qrcode login error[{error}]')
-                    if self.tencent_captcha.has_captcha(driver):
-                        captcha_info = self.tencent_captcha.get_info(driver)
-                        logging.info(
-                            "Tencent captcha still visible during QR fallback, mode=%s, prompt=%s",
-                            captcha_info.get("mode"),
-                            captcha_info.get("prompt", ""),
-                        )
-                        self.tencent_captcha.capture_state(driver, "qrcode_login_error_tencent_captcha")
-                    return False
+                logging.info('qrcode img src not base64')
+                img_screenshot = qrElement.screenshot_as_png
 
-        logging.warning("qrcode Login timeout")
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            with open(qr_code_path, "wb") as f:
+                f.write(img_screenshot)
+                logging.info("save qrcode to %s", qr_code_path)
+
+            if self.notifier.send_qr_code(img_screenshot):
+                logging.info("QRCode notification sent successfully.")
+            else:
+                logging.info("Please scan the local QR code file at %s", qr_code_path)
+
+            should_refresh = False
+            for i in range(1, self.QR_CODE_LOGIN_WAIT_COUNT + 1):
+                logging.info(
+                    "qrcode check login wait[%s] count[%s] refresh[%s/%s]",
+                    self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT,
+                    i,
+                    refresh_index,
+                    self.QR_CODE_LOGIN_REFRESH_LIMIT,
+                )
+                time.sleep(self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT)
+                if driver.current_url != LOGIN_URL:
+                    self._set_login_method("qrcode")
+                    logging.info("Login success via qrcode.")
+                    return True
+
+                error = self._get_error_message(driver, "//div[@class='sweepCodePic']//div[@class='erwBg']//p")
+                if error is None:
+                    continue
+
+                logging.error("qrcode login error[%s]", error)
+                if "二维码失效" in error and refresh_index < self.QR_CODE_LOGIN_REFRESH_LIMIT:
+                    logging.info(
+                        "QR code expired, refreshing QR code and retrying [%s/%s].",
+                        refresh_index + 1,
+                        self.QR_CODE_LOGIN_REFRESH_LIMIT,
+                    )
+                    try:
+                        driver.execute_script("arguments[0].click();", qrElement)
+                        time.sleep(1)
+                    except Exception as exc:
+                        logging.warning("Failed to click expired QR code for refresh: %s", exc)
+                    should_refresh = True
+                    break
+
+                if self.tencent_captcha.has_captcha(driver):
+                    captcha_info = self.tencent_captcha.get_info(driver)
+                    logging.info(
+                        "Tencent captcha still visible during QR fallback, mode=%s, prompt=%s",
+                        captcha_info.get("mode"),
+                        captcha_info.get("prompt", ""),
+                    )
+                    self.tencent_captcha.capture_state(driver, "qrcode_login_error_tencent_captcha")
+                return False
+
+            if should_refresh:
+                continue
+
+            if refresh_index < self.QR_CODE_LOGIN_REFRESH_LIMIT:
+                logging.warning(
+                    "qrcode Login timeout, refreshing QR code and retrying [%s/%s].",
+                    refresh_index + 1,
+                    self.QR_CODE_LOGIN_REFRESH_LIMIT,
+                )
+                try:
+                    driver.execute_script("arguments[0].click();", qrElement)
+                    time.sleep(1)
+                except Exception as exc:
+                    logging.warning("Failed to refresh QR code after timeout: %s", exc)
+                continue
+
+            logging.warning("qrcode Login timeout")
+            break
+
         if self.tencent_captcha.has_captcha(driver):
             captcha_info = self.tencent_captcha.get_info(driver)
             logging.info(
