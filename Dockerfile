@@ -71,6 +71,7 @@ ENV LANG=C.UTF-8
 RUN mkdir -p /app/data
 
 COPY scripts /app/scripts
+COPY captcha_solver /app/captcha_solver
 COPY config /app/config
 
 CMD ["xvfb-run", "-a", "--server-args=-screen 0 1920x1080x24", "python3", "-m", "scripts.main"]
