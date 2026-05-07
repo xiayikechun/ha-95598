@@ -8,6 +8,7 @@ from pathlib import Path
 from scripts.data_fetcher import DataFetcher
 from scripts.sensor_updater import SensorUpdater
 from scripts.support.error_watcher import ErrorWatcher
+from scripts.support.credentials import LoginCredential, load_login_credentials
 from scripts.support.job_scheduler import run_forever, run_task, schedule_jobs
 from scripts.support.tou_price import TimeOfUsePriceResolver
 
@@ -17,8 +18,7 @@ LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 @dataclass(frozen=True)
 class RuntimeConfig:
-    account: str
-    password: str
+    credentials: list[LoginCredential]
     job_start_time: str
     job_times: int
     log_level: str
@@ -28,14 +28,8 @@ class RuntimeConfig:
 
 
 def load_runtime_config() -> RuntimeConfig:
-    account = (os.getenv("ACCOUNT") or "").strip()
-    password = (os.getenv("PASSWORD") or "").strip()
-    if not account or not password:
-        raise ValueError("ACCOUNT and PASSWORD must be configured")
-
     return RuntimeConfig(
-        account=account,
-        password=password,
+        credentials=load_login_credentials(),
         job_start_time=os.getenv("JOB_START_TIME", "07:00"),
         job_times=int(os.getenv("JOB_TIMES", 2)),
         log_level=os.getenv("LOG_LEVEL", "INFO"),
@@ -60,6 +54,7 @@ def main():
         sys.exit()
 
     logging.info("The current project version is %s.", config.version)
+    logging.info("Configured %s login credential(s).", len(config.credentials))
     current_datetime = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     logging.info("The current date is %s.", current_datetime)
     logging.info("TOU price config path: %s", TimeOfUsePriceResolver().config_path)
@@ -70,7 +65,7 @@ def main():
     ErrorWatcher.init(root_dir=error_root, screenshot_dir=screenshot_dir)
     logging.info("ErrorWatcher init done")
     updater = SensorUpdater()
-    fetcher = DataFetcher(config.account, config.password, updater=updater)
+    fetcher = DataFetcher(config.credentials[0].account, config.credentials[0].password, updater=updater, credentials=config.credentials)
     schedule_jobs(fetcher, updater, config.job_start_time, config.job_times, config.retry_times_limit, config.republish_interval_minutes)
 
     republished = updater.republish()

@@ -18,6 +18,7 @@ from scripts.support.notifier import build_notifier
 from typing import Optional
 from scripts.support.page_tracer import PageTracer
 from scripts.support.session_manager import SessionManager
+from scripts.support.credentials import LoginCredential, mask_account
 from scripts.captcha.tencent import TencentCaptchaHandler
 
 from scripts.const import BALANCE_URL, ELECTRIC_BILL_SUMMARY_URL, ELECTRIC_USAGE_URL, HOME_URL, LOGIN_URL
@@ -34,12 +35,16 @@ DATA_DIR = ROOT_DIR / "data"
 
 class DataFetcher:
 
-    def __init__(self, account: str, password: str, updater=None):
+    def __init__(self, account: str, password: str, updater=None, credentials: Optional[list[LoginCredential]] = None):
         if 'PYTHON_IN_DOCKER' not in os.environ:
             import dotenv
             dotenv.load_dotenv(verbose=True)
-        self._account = account
-        self._password = password
+        self._credentials = credentials or [
+            LoginCredential(account=account, password=password, label=mask_account(account))
+        ]
+        self._credential_index = 0
+        self._account = self._credentials[0].account
+        self._password = self._credentials[0].password
         self.updater = updater
         self.notifier = build_notifier()
 
@@ -67,6 +72,13 @@ class DataFetcher:
         )
         self._init_db()
         self.data_persister = DataPersister(self.db, self.tou_price_resolver)
+
+    def _activate_credential(self, index: int) -> LoginCredential:
+        self._credential_index = index % len(self._credentials)
+        credential = self._credentials[self._credential_index]
+        self._account = credential.account
+        self._password = credential.password
+        return credential
 
     def _init_db(self):
         self.db_type = os.getenv("DB_TYPE", "sqlite").lower()
@@ -182,8 +194,25 @@ class DataFetcher:
     def _get_webdriver(self):
         return create_chromium_driver(self.DRIVER_IMPLICITY_WAIT_TIME)
 
+    def _login_with_credential_rotation(self, driver, phone_code: bool = False) -> bool:
+        total_credentials = len(self._credentials)
+        for attempt in range(total_credentials):
+            credential = self._activate_credential(self._credential_index if attempt == 0 else self._credential_index + 1)
+            logging.info(
+                "Try interactive login with credential [%s/%s]: %s",
+                attempt + 1,
+                total_credentials,
+                credential.label,
+            )
+            if self._login(driver, phone_code=phone_code, allow_fallback=False):
+                return True
+            logging.info("Login credential %s did not complete password login.", credential.label)
+
+        logging.info("All configured login credentials failed password login. Switch to configured fallback.")
+        return self._fallback_login(driver)
+
     @ErrorWatcher.watch
-    def _login(self, driver, phone_code = False):
+    def _login(self, driver, phone_code = False, allow_fallback: bool = True):
         try:
             driver.get(LOGIN_URL)
             self._log_page_state(driver, "after_open_login_url")
@@ -216,7 +245,7 @@ class DataFetcher:
             self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[1]/div[1]/div[3]/span')
             input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
             input_elements[2].send_keys(self._account)
-            logging.info(f"input_elements account : {self._account}\r")
+            logging.info("input_elements account : %s\r", mask_account(self._account))
             self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[2]/div[2]/form/div[1]/div[2]/div[2]/div/a')
             code = input("Input your phone verification code: ")
             input_elements[3].send_keys(code)
@@ -233,7 +262,7 @@ class DataFetcher:
             # input username and password
             input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
             input_elements[0].send_keys(self._account)
-            logging.info(f"input_elements account : {self._account}\r")
+            logging.info("input_elements account : %s\r", mask_account(self._account))
             input_elements[1].send_keys(self._password)
             logging.info("input_elements password : ********\r")
 
@@ -253,6 +282,8 @@ class DataFetcher:
                 self.tencent_captcha.capture_state(driver, "after_submit_password_login_tencent_captcha")
                 if captcha_info.get("mode") == "point_click" and self.tencent_captcha.solve_point_click_captcha(driver):
                     return True
+                if not allow_fallback:
+                    return False
                 logging.info("Tencent captcha local solver did not complete login. Switch to QR-code login fallback.")
                 return self._fallback_login(driver)
             if self._confirm_login_success(driver):
@@ -276,11 +307,15 @@ class DataFetcher:
                     logging.info("Failed to save Tencent presence snapshot: %s", exc)
                 if self.tencent_captcha.has_captcha(driver):
                     self.tencent_captcha.capture_state(driver, "after_submit_password_login_error_tencent_captcha")
+                if not allow_fallback:
+                    return False
                 return self._fallback_login(driver)
             if post_login_state == "unknown":
                 logging.info("Password login result is still unknown after waiting. Capture page state before QR-code fallback.")
                 self._log_page_state(driver, "after_submit_password_login_unknown")
             logging.info("Tencent captcha was not detected after password submit. Switch to QR-code login fallback.")
+        if not allow_fallback:
+            return False
         return self._fallback_login(driver)
 
     def _get_error_message(self, driver, path) -> Optional[str]:
@@ -427,7 +462,7 @@ class DataFetcher:
                 self._set_login_method("restored-session")
                 logging.info("Skip interactive login because a valid session was restored.")
             else:
-                if self._login(driver):
+                if self._login_with_credential_rotation(driver):
                     if self._login_method == "unknown":
                         self._set_login_method("password")
                 else:
