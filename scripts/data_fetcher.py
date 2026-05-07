@@ -332,11 +332,6 @@ class DataFetcher:
 
     def _fallback_login(self, driver) -> bool:
         """使用 fallback 登录"""
-        unattended_login = os.getenv("UNATTENDED_LOGIN", "false").lower() == "true"
-        if unattended_login:
-            logging.info("UNATTENDED_LOGIN is enabled, skip QR-code/manual fallback.")
-            return False
-
         fallback = os.getenv("LOGIN_FALLBACK")
         if fallback == 'qrcode':
             self._set_login_method("qrcode")

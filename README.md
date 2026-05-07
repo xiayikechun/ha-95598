@@ -277,16 +277,13 @@ TG_API_BASE_URL="https://tg-api.example.com"
 
 点选验证码是 best-effort 方案，当前会尽量按图形轮廓和相似度去匹配；但题型、背景和风控策略会变化，所以成功率不是固定值。低置信时程序会主动刷新验证码，必要时会回退到二维码登录。
 
-如果你希望服务完全不等待人工操作，可以设置：
+`captcha_solver` 自身是自动运行的：它会自动保存成功、失败和低置信样本到 `data/captcha_samples/`，并基于历史失败样本提高保守阈值，避免重复点击同类低质量解。可配置自动刷新次数：
 
 ```env
-UNATTENDED_LOGIN=true
 CAPTCHA_POINT_CLICK_MAX_REFRESHES=4
 ```
 
-开启后，程序只会使用本地验证码识别、自动刷新、登录凭据池轮换和下次任务重试；不会等待扫码。代价是：当本地识别无法通过时，本轮同步会失败并继续保留旧缓存，等待下一轮自动重试。
-
-失败或低置信样本会保存在 `data/pages/`，可以用下面命令离线分析：
+失败或低置信样本会保存在 `data/pages/` 和 `data/captcha_samples/`，可以用下面命令离线分析：
 
 ```bash
 python3 -m captcha_solver.tools.replay_point_click --summary-only

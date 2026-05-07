@@ -12,6 +12,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
 from captcha_solver.image import PointClickImageSolver, capture_element_image
+from captcha_solver.learning import CaptchaLearningStore
 
 
 class TencentCaptchaHandler:
@@ -40,6 +41,12 @@ class TencentCaptchaHandler:
         self.point_click_max_refreshes = int(
             os.getenv("CAPTCHA_POINT_CLICK_MAX_REFRESHES", self.POINT_CLICK_MAX_REFRESHES)
         )
+        self._learning_store = None
+
+    def _get_learning_store(self) -> CaptchaLearningStore:
+        if self._learning_store is None:
+            self._learning_store = CaptchaLearningStore(self._trace_dir().parent / "captcha_samples")
+        return self._learning_store
 
     def has_captcha(self, driver) -> bool:
         try:
@@ -479,6 +486,15 @@ class TencentCaptchaHandler:
         except Exception as exc:
             logging.info("Failed to save Tencent point-click report: %s", exc)
 
+    def _record_learning_sample(self, outcome: str, answer_image, bg_image, suffix: str) -> None:
+        self._get_learning_store().record(
+            outcome=outcome,
+            answer_image=answer_image,
+            bg_image=bg_image,
+            diagnostics=self._point_click_solver.get_last_diagnostics(),
+            suffix=suffix,
+        )
+
     def solve_point_click_captcha(self, driver) -> bool:
         trace_dir = self._trace_dir()
         answer_image = None
@@ -520,10 +536,19 @@ class TencentCaptchaHandler:
                     padding=4,
                 )
                 bg_image = Image.open(BytesIO(self.capture_element_image(driver, bg_element))).convert("RGB")
-                solutions = self._point_click_solver.ranked_solutions_from_images(answer_image, bg_image, limit=1)
+                thresholds = self._get_learning_store().thresholds()
+                solutions = self._point_click_solver.ranked_solutions_from_images(
+                    answer_image,
+                    bg_image,
+                    limit=1,
+                    min_average_score=thresholds["min_average_score"],
+                    min_point_score=thresholds["min_point_score"],
+                    min_score_gap=thresholds["min_score_gap"],
+                )
                 if not solutions:
                     self._save_point_click_assets(trace_dir, answer_image, bg_image, f"low_confidence_{attempt}")
                     self._save_point_click_report(f"low_confidence_{attempt}")
+                    self._record_learning_sample("rejected", answer_image, bg_image, f"low_confidence_{attempt}")
                     if attempt < self.point_click_max_refreshes and self._click_point_click_refresh(driver):
                         self.capture_state(driver, f"tencent_point_click_refresh_{attempt + 1}")
                         continue
@@ -558,9 +583,11 @@ class TencentCaptchaHandler:
                 success = self._confirm_login_success(driver) or not self.has_captcha(driver)
                 if success:
                     self._save_point_click_report(f"success_{attempt}")
+                    self._record_learning_sample("success", answer_image, bg_image, f"success_{attempt}")
                     return True
                 self._save_point_click_assets(trace_dir, answer_image, bg_image, f"post_click_failed_{attempt}")
                 self._save_point_click_report(f"post_click_failed_{attempt}")
+                self._record_learning_sample("failed_click", answer_image, bg_image, f"post_click_failed_{attempt}")
                 if attempt < self.point_click_max_refreshes and self._click_point_click_refresh(driver):
                     self.capture_state(driver, f"tencent_point_click_retry_{attempt + 1}")
                     continue
