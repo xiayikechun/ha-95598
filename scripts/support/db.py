@@ -349,8 +349,8 @@ class SqliteDB:
             if row is None or row[2] == 0:
                 return None
             return {
-                "usage": self._safe_float(row[0], default=0.0),
-                "charge": self._safe_float(row[1], default=0.0),
+                "usage": round(self._safe_float(row[0], default=0.0), 2),
+                "charge": round(self._safe_float(row[1], default=0.0), 2),
             }
         finally:
             cursor.close()
