@@ -2,8 +2,14 @@ import logging
 import random
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import schedule
+
+from captcha_solver.replay import auto_replay_once
+
+
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 
 
 def schedule_jobs(fetcher, updater, job_start_time: str, job_times: int, retry_times_limit: int, republish_interval_minutes: int) -> None:
@@ -20,16 +26,19 @@ def schedule_jobs(fetcher, updater, job_start_time: str, job_times: int, retry_t
 
 
 def run_task(data_fetcher, retry_times_limit: int):
-    for retry_times in range(1, retry_times_limit + 1):
-        try:
-            data_fetcher.fetch()
-            return
-        except Exception as exc:
-            logging.error(
-                "state-refresh task failed, reason is [%s], %s retry times left.",
-                exc,
-                retry_times_limit - retry_times,
-            )
+    try:
+        for retry_times in range(1, retry_times_limit + 1):
+            try:
+                data_fetcher.fetch()
+                return
+            except Exception as exc:
+                logging.error(
+                    "state-refresh task failed, reason is [%s], %s retry times left.",
+                    exc,
+                    retry_times_limit - retry_times,
+                )
+    finally:
+        auto_replay_once(DATA_DIR)
 
 
 def run_forever() -> None:

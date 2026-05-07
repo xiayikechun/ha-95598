@@ -283,6 +283,14 @@ TG_API_BASE_URL="https://tg-api.example.com"
 CAPTCHA_POINT_CLICK_MAX_REFRESHES=4
 ```
 
+自动离线回放默认关闭。如果你在自己的环境里迭代 solver，可以开启：
+
+```env
+CAPTCHA_AUTO_REPLAY=true
+```
+
+开启后，每次同步任务结束会低频扫描本地样本、生成 `data/captcha_samples/replay_summary.json`，并把汇总写入 `learning_state.json`。它只处理本地图片，不联网，不打开浏览器。
+
 失败或低置信样本会保存在 `data/pages/` 和 `data/captcha_samples/`，可以用下面命令离线分析：
 
 ```bash
