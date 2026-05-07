@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -36,6 +37,9 @@ class TencentCaptchaHandler:
         self._step_sleep = step_sleep
         self._confirm_login_success = confirm_login_success
         self._point_click_solver = PointClickImageSolver()
+        self.point_click_max_refreshes = int(
+            os.getenv("CAPTCHA_POINT_CLICK_MAX_REFRESHES", self.POINT_CLICK_MAX_REFRESHES)
+        )
 
     def has_captcha(self, driver) -> bool:
         try:
@@ -484,7 +488,7 @@ class TencentCaptchaHandler:
             if info.get("mode") != "point_click":
                 return False
 
-            for attempt in range(self.POINT_CLICK_MAX_REFRESHES + 1):
+            for attempt in range(self.point_click_max_refreshes + 1):
                 try:
                     answer_element = WebDriverWait(driver, 5).until(
                         EC.presence_of_element_located((By.CSS_SELECTOR, ".tencent-captcha-dy__header-answer img"))
@@ -507,7 +511,7 @@ class TencentCaptchaHandler:
                 except Exception as exc:
                     logging.info("Point-click captcha elements not ready on attempt %s: %s", attempt, exc)
                     self.capture_state(driver, f"tencent_point_click_elements_not_ready_{attempt}")
-                    if attempt < self.POINT_CLICK_MAX_REFRESHES and self._click_point_click_refresh(driver):
+                    if attempt < self.point_click_max_refreshes and self._click_point_click_refresh(driver):
                         continue
                     return False
                 answer_image = self._point_click_solver.trim_nonwhite_border(
@@ -520,7 +524,7 @@ class TencentCaptchaHandler:
                 if not solutions:
                     self._save_point_click_assets(trace_dir, answer_image, bg_image, f"low_confidence_{attempt}")
                     self._save_point_click_report(f"low_confidence_{attempt}")
-                    if attempt < self.POINT_CLICK_MAX_REFRESHES and self._click_point_click_refresh(driver):
+                    if attempt < self.point_click_max_refreshes and self._click_point_click_refresh(driver):
                         self.capture_state(driver, f"tencent_point_click_refresh_{attempt + 1}")
                         continue
                     return False
@@ -557,6 +561,9 @@ class TencentCaptchaHandler:
                     return True
                 self._save_point_click_assets(trace_dir, answer_image, bg_image, f"post_click_failed_{attempt}")
                 self._save_point_click_report(f"post_click_failed_{attempt}")
+                if attempt < self.point_click_max_refreshes and self._click_point_click_refresh(driver):
+                    self.capture_state(driver, f"tencent_point_click_retry_{attempt + 1}")
+                    continue
                 return False
             return False
         except Exception as exc:
