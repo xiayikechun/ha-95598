@@ -230,6 +230,14 @@ python3 -m py_compile scripts/*.py scripts/captcha/*.py scripts/support/*.py tes
 .venv/bin/pytest -q
 ```
 
+离线回放点选验证码样本：
+
+```bash
+python3 -m captcha_solver.tools.replay_point_click --summary-only
+```
+
+程序在线遇到点选验证码时，会在 `data/pages/` 保存 `tencent_point_click_answer_*.png`、`tencent_point_click_bg_*.png` 和 `tencent_point_click_report_*.json`。后续调算法时优先用这些样本离线回放，避免频繁线上登录触发风控。
+
 ## 常见问题
 
 ### 没有 MQTT Broker 能不能用
@@ -268,6 +276,12 @@ TG_API_BASE_URL="https://tg-api.example.com"
 不能保证。
 
 点选验证码是 best-effort 方案，当前会尽量按图形轮廓和相似度去匹配；但题型、背景和风控策略会变化，所以成功率不是固定值。低置信时程序会主动刷新验证码，必要时会回退到二维码登录。
+
+失败或低置信样本会保存在 `data/pages/`，可以用下面命令离线分析：
+
+```bash
+python3 -m captcha_solver.tools.replay_point_click --summary-only
+```
 
 ### 为什么镜像比较大
 

@@ -10,7 +10,7 @@ from selenium.webdriver import ActionChains
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
-from scripts.captcha.solver import PointClickImageSolver, capture_element_image
+from captcha_solver.image import PointClickImageSolver, capture_element_image
 
 
 class TencentCaptchaHandler:
@@ -461,6 +461,20 @@ class TencentCaptchaHandler:
         bg_image.save(bg_path)
         logging.info("Saved Tencent point-click assets to %s and %s", answer_path, bg_path)
 
+    def _save_point_click_report(self, suffix: str) -> None:
+        try:
+            report = self._point_click_solver.get_last_diagnostics()
+            if not report:
+                return
+            report_path = self._trace_dir() / f"tencent_point_click_report_{suffix}.json"
+            report_path.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            logging.info("Saved Tencent point-click report to %s", report_path)
+        except Exception as exc:
+            logging.info("Failed to save Tencent point-click report: %s", exc)
+
     def solve_point_click_captcha(self, driver) -> bool:
         trace_dir = self._trace_dir()
         answer_image = None
@@ -505,6 +519,7 @@ class TencentCaptchaHandler:
                 solutions = self._point_click_solver.ranked_solutions_from_images(answer_image, bg_image, limit=1)
                 if not solutions:
                     self._save_point_click_assets(trace_dir, answer_image, bg_image, f"low_confidence_{attempt}")
+                    self._save_point_click_report(f"low_confidence_{attempt}")
                     if attempt < self.POINT_CLICK_MAX_REFRESHES and self._click_point_click_refresh(driver):
                         self.capture_state(driver, f"tencent_point_click_refresh_{attempt + 1}")
                         continue
@@ -538,8 +553,10 @@ class TencentCaptchaHandler:
                 self._step_sleep(driver, "after_tencent_point_click_submit")
                 success = self._confirm_login_success(driver) or not self.has_captcha(driver)
                 if success:
+                    self._save_point_click_report(f"success_{attempt}")
                     return True
                 self._save_point_click_assets(trace_dir, answer_image, bg_image, f"post_click_failed_{attempt}")
+                self._save_point_click_report(f"post_click_failed_{attempt}")
                 return False
             return False
         except Exception as exc:

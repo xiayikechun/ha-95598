@@ -1,5 +1,6 @@
 import logging
 import re
+from copy import deepcopy
 from functools import lru_cache
 from io import BytesIO
 
@@ -47,6 +48,26 @@ class PointClickImageSolver:
 
     ROTATION_ANGLES = (-180, -90, -45, -30, -20, -10, 0, 10, 20, 30, 45, 90, 180)
     COMPLEX_ICON_SIZE_THRESHOLD = 22
+
+    def __init__(self):
+        self.last_diagnostics = {}
+
+    def get_last_diagnostics(self) -> dict:
+        return deepcopy(self.last_diagnostics)
+
+    @staticmethod
+    def _box_to_dict(box) -> dict:
+        left, top, right, bottom, area = box
+        return {
+            "left": int(left),
+            "top": int(top),
+            "right": int(right),
+            "bottom": int(bottom),
+            "width": int(right - left),
+            "height": int(bottom - top),
+            "area": int(area),
+            "center": [round((left + right) / 2, 2), round((top + bottom) / 2, 2)],
+        }
 
     @staticmethod
     @lru_cache(maxsize=1)
@@ -610,12 +631,31 @@ class PointClickImageSolver:
     ):
         target_boxes = self.segment_answer_icons(answer_image)
         candidates = self.find_click_candidates(bg_image)
+        diagnostics = {
+            "answer_size": [answer_image.width, answer_image.height],
+            "background_size": [bg_image.width, bg_image.height],
+            "target_count": len(target_boxes),
+            "candidate_count": len(candidates),
+            "targets": [self._box_to_dict(box) for box in target_boxes],
+            "candidates": [self._box_to_dict(box) for box in candidates],
+            "thresholds": {
+                "min_average_score": min_average_score,
+                "min_point_score": min_point_score,
+                "min_score_gap": min_score_gap,
+            },
+            "top_matches": [],
+            "solutions": [],
+            "accepted": False,
+            "rejection_reason": None,
+        }
         logging.info(
             "Point-click solver image stats: targets=%s candidates=%s",
             len(target_boxes),
             len(candidates),
         )
         if not target_boxes or len(candidates) < len(target_boxes):
+            diagnostics["rejection_reason"] = "insufficient_objects"
+            self.last_diagnostics = diagnostics
             logging.warning(
                 "Point-click solver has insufficient objects: targets=%s, candidates=%s",
                 len(target_boxes),
@@ -647,6 +687,18 @@ class PointClickImageSolver:
                     )
                 )
             top_matches.append(sorted(scores, key=lambda item: item[0], reverse=True)[:10])
+            diagnostics["top_matches"].append(
+                {
+                    "target": self._box_to_dict(target_box),
+                    "matches": [
+                        {
+                            "score": round(float(score), 6),
+                            "candidate": self._box_to_dict(candidate_box),
+                        }
+                        for score, candidate_box in top_matches[-1][:10]
+                    ],
+                }
+            )
 
         for index, matches in enumerate(top_matches):
             if len(matches) < 2:
@@ -654,6 +706,14 @@ class PointClickImageSolver:
             best_score = matches[0][0]
             second_score = matches[1][0]
             if best_score - second_score < min_score_gap:
+                diagnostics["rejection_reason"] = "ambiguous_target"
+                diagnostics["ambiguous_target"] = {
+                    "index": index,
+                    "best_score": round(float(best_score), 6),
+                    "second_score": round(float(second_score), 6),
+                    "gap": round(float(best_score - second_score), 6),
+                }
+                self.last_diagnostics = diagnostics
                 logging.info(
                     "Rejected point-click target %s: ambiguous scores best=%.3f second=%.3f gap=%.3f below threshold %.3f",
                     index,
@@ -682,14 +742,24 @@ class PointClickImageSolver:
 
         search(0, set(), 0.0, [])
         if not ranked:
+            diagnostics["rejection_reason"] = "no_non_overlapping_combination"
+            self.last_diagnostics = diagnostics
             return []
 
         ranked.sort(key=lambda item: item[0], reverse=True)
         solutions = []
+        rejected_solutions = []
         for score_sum, chosen in ranked[:limit]:
             average_score = score_sum / len(chosen)
             min_score = min(score for score, _box in chosen)
             if average_score < min_average_score:
+                rejected_solutions.append(
+                    {
+                        "reason": "average_score_below_threshold",
+                        "average_score": round(float(average_score), 6),
+                        "min_point_score": round(float(min_score), 6),
+                    }
+                )
                 logging.info(
                     "Rejected point-click solution: average_score=%.3f below threshold %.3f, min_point_score=%.3f",
                     average_score,
@@ -698,6 +768,13 @@ class PointClickImageSolver:
                 )
                 continue
             if min_score < min_point_score:
+                rejected_solutions.append(
+                    {
+                        "reason": "point_score_below_threshold",
+                        "average_score": round(float(average_score), 6),
+                        "min_point_score": round(float(min_score), 6),
+                    }
+                )
                 logging.info(
                     "Rejected point-click solution: min_point_score=%.3f below threshold %.3f, average_score=%.3f",
                     min_score,
@@ -710,6 +787,25 @@ class PointClickImageSolver:
                 left, top, right, bottom, _ = box
                 points.append(((left + right) / 2, (top + bottom) / 2, score))
             solutions.append((average_score, points))
+            diagnostics["solutions"].append(
+                {
+                    "average_score": round(float(average_score), 6),
+                    "min_point_score": round(float(min_score), 6),
+                    "points": [
+                        {
+                            "x": round(float(x), 2),
+                            "y": round(float(y), 2),
+                            "score": round(float(score), 6),
+                        }
+                        for x, y, score in points
+                    ],
+                }
+            )
+        diagnostics["rejected_solutions"] = rejected_solutions
+        diagnostics["accepted"] = bool(solutions)
+        if not solutions and diagnostics["rejection_reason"] is None:
+            diagnostics["rejection_reason"] = "all_solutions_below_threshold"
+        self.last_diagnostics = diagnostics
         return solutions
 
     def solve_from_images(self, answer_image: Image.Image, bg_image: Image.Image):

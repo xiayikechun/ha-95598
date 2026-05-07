@@ -19,7 +19,7 @@ from typing import Optional
 from scripts.support.page_tracer import PageTracer
 from scripts.support.session_manager import SessionManager
 from scripts.support.credentials import LoginCredential, mask_account
-from scripts.captcha.tencent import TencentCaptchaHandler
+from captcha_solver.tencent import TencentCaptchaHandler
 
 from scripts.const import BALANCE_URL, ELECTRIC_BILL_SUMMARY_URL, ELECTRIC_USAGE_URL, HOME_URL, LOGIN_URL
 
