@@ -17,11 +17,6 @@ def test_resolve_tou_price_and_calculate_charge(tmp_path) -> None:
                             {
                                 "name": "summer",
                                 "months": [7, 8, 9],
-                                "periods": {
-                                    "peak": ["11:00-18:00"],
-                                    "flat": ["07:00-11:00"],
-                                    "valley": ["00:00-07:00"],
-                                },
                                 "tiers": [
                                     {
                                         "up_to": 180,
