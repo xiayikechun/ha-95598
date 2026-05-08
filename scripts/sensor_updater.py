@@ -180,7 +180,6 @@ class SensorUpdater:
             "json_attributes_topic": self._state_topic(sensor_name),
             "value_template": "{{ value_json.state }}",
             "device": self._device_payload(user_id),
-            "has_entity_name": False,
             "icon": icon,
             "state_class": state_class,
         }
