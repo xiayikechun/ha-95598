@@ -507,22 +507,6 @@ class SensorUpdater:
             return None
         return db.get_total_monthly_summary()
 
-    def _get_total_daily_summary(self, user_id: str):
-        db = self._ensure_db(user_id)
-        if db is None:
-            return None
-        return db.get_total_daily_summary()
-
-    def _get_total_summary(self, user_id: str):
-        daily = self._get_total_daily_summary(user_id) or {}
-        monthly = self._get_total_monthly_summary(user_id) or {}
-        if not daily and not monthly:
-            return None
-        return {
-            "usage": round(max(float(daily.get("usage") or 0), float(monthly.get("usage") or 0)), 2),
-            "charge": round(max(float(daily.get("charge") or 0), float(monthly.get("charge") or 0)), 2),
-        }
-
     def _get_recent_daily_history(self, user_id: str, days: int = 90):
         db = self._ensure_db(user_id)
         if db is None:
@@ -640,7 +624,7 @@ class SensorUpdater:
         logging.info(f"Homeassistant sensor {sensorName} state updated: {sensorState} {'kWh' if usage else 'CNY'}")
 
     def update_total_data(self, user_id: str, postfix: str, usage=False):
-        summary = self._get_total_summary(user_id)
+        summary = self._get_total_monthly_summary(user_id)
         if summary is None:
             return
 

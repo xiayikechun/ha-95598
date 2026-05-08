@@ -355,34 +355,6 @@ class SqliteDB:
         finally:
             cursor.close()
 
-    def get_total_daily_summary(self) -> dict[str, Optional[float]] | None:
-        if self.connect is None or self.user_id is None:
-            logging.error("Database connection is not established.")
-            return None
-
-        cursor = self.connect.cursor()
-        try:
-            cursor.execute(
-                """
-                SELECT
-                    COALESCE(SUM(total_usage), 0),
-                    COALESCE(SUM(COALESCE(total_charge, 0)), 0),
-                    COUNT(*)
-                FROM daily_usage
-                WHERE user_id = ?
-                """,
-                (self.user_id,),
-            )
-            row = cursor.fetchone()
-            if row is None or row[2] == 0:
-                return None
-            return {
-                "usage": round(self._safe_float(row[0], default=0.0), 2),
-                "charge": round(self._safe_float(row[1], default=0.0), 2),
-            }
-        finally:
-            cursor.close()
-
     def get_recent_daily_history(self, days: int = 90) -> dict[str, Any] | None:
         if self.connect is None or self.user_id is None:
             logging.error("Database connection is not established.")
