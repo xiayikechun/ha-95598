@@ -25,7 +25,7 @@ https://github.com/renxiaoyaoo/ha-95598
 
 Add-on 的持久数据保存在 add-on 配置目录中，包括 SQLite 数据库、登录会话、二维码、页面快照和验证码样本。
 
-电费估算依赖镜像内置的 `config/tou_price_config.json`。默认配置只是湖南居民阶梯电价示例，不一定适用于你的地区；如果你的地区执行分时电价，需要自行调整电价配置。
+电费估算依赖镜像内置的 `config/tou_price_config.json`。默认配置只是示例，不一定适用于你的地区；如果你的地区执行分时电价，需要自行调整电价配置。
 
 ## 说明
 
