@@ -119,21 +119,7 @@ docker compose logs -f ha-95598
 
 ### Home Assistant Add-on
 
-Home Assistant OS / Supervised 用户可以使用 add-on 方式安装，不需要手写 `.env`：
-
-1. 在 Home Assistant 的 `设置` -> `加载项` -> `加载项商店` 中添加仓库：
-
-```text
-https://github.com/renxiaoyaoo/ha-95598
-```
-
-2. 安装 `95598 for Home Assistant`。
-3. 在 add-on 配置页填写 `95598` 账号、密码和 MQTT 信息。
-4. 启动 add-on，并在日志页查看运行状态。
-
-详细说明见 [addon/ha-95598/README.md](addon/ha-95598/README.md)。
-
-普通 Home Assistant Container 用户没有 Add-on Store，请继续使用 Docker Compose。
+Home Assistant OS / Supervised 用户可以使用 add-on 方式安装，详细说明见 [addon/ha-95598/README.md](addon/ha-95598/README.md)。
 
 ## 配置
 
