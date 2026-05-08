@@ -53,7 +53,6 @@
 - 保存日/月/年历史数据到 SQLite。
 - 提供日用电历史图表数据；日常同步会补最近 `7` 或 `30` 天，数据库已有历史会继续保留。
 - 支持按指定日期范围补充日用电量和分时数据。
-- 支持把本地日数据回填到 Home Assistant 能源面板统计库。
 - 支持无人值守登录、二维码登录兜底，可选 Telegram 推送登录二维码和数据停更告警。
 - 支持可选谷、平、峰、尖分时细项实体。
 - 使用 `Docker + Xvfb + Chromium + Selenium` 运行，尽量贴近真实浏览器环境。
@@ -210,22 +209,6 @@ docker compose run --rm ha-95598 python3 -m scripts.fetch_daily_range --start 20
 ```
 
 这个命令会复用同一套登录流程，抓取指定日期范围内的日用电量和谷、平、峰、尖分时数据，计算日电费后写入 SQLite，并刷新 Home Assistant 的日历史和汇总实体。它和日常定时同步是并列入口，不会改写当天同步进度。
-
-把本地日数据回填到 Home Assistant 能源面板统计库：
-
-```bash
-docker stop ha
-python3 -m scripts.tools.backfill_ha_energy_statistics \
-  --source-db data/homeassistant.db \
-  --ha-db /home/pi/ha/config/home-assistant_v2.db \
-  --user-id 你的户号 \
-  --usage-statistic-id sensor.total_electricity_usage_xxxx \
-  --charge-statistic-id sensor.total_electricity_charge_xxxx \
-  --apply
-docker start ha
-```
-
-这个工具会先备份 HA recorder 数据库，再按 `daily_usage.date` 写入长期统计，用于修正能源面板历史日期。`xxxx` 是户号后四位，实体 ID 以你 HA 实际生成为准。
 
 ## 更新
 
