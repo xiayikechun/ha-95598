@@ -1,82 +1,72 @@
 {
   "versions": [
     {
-      "version": "sichuan_2025",
+      "version": "hunan_residential_ladder_example",
       "validfrom": "2025-01-01",
-      "validuntil": "2026-12-31",
+      "validuntil": "2099-12-31",
       "season_rules": [
         {
-          "name": "normal_dry",
-          "months": [1, 2, 3, 4, 5, 11, 12],
-          "periods": {
-            "peak": ["07:00-23:00"],
-            "flat": ["07:00-23:00"],
-            "valley": ["23:00-24:00", "00:00-07:00"]
-          },
+          "name": "spring_autumn",
+          "months": [3, 4, 5, 9, 10, 11],
           "tiers": [
             {
-              "up_to": 180,
+              "up_to": 200,
               "rates": {
-                "valley": 0.2535,
-                "flat": 0.5224,
-                "peak": 0.5224,
-                "tip": 0.5224
+                "valley": 0.588,
+                "flat": 0.588,
+                "peak": 0.588,
+                "tip": 0.588
               }
             },
             {
-              "up_to": 280,
+              "up_to": 350,
               "rates": {
-                "valley": 0.3535,
-                "flat": 0.6224,
-                "peak": 0.6224,
-                "tip": 0.6224
+                "valley": 0.638,
+                "flat": 0.638,
+                "peak": 0.638,
+                "tip": 0.638
               }
             },
             {
               "up_to": null,
               "rates": {
-                "valley": 0.5535,
-                "flat": 0.8224,
-                "peak": 0.8224,
-                "tip": 0.8224
+                "valley": 0.888,
+                "flat": 0.888,
+                "peak": 0.888,
+                "tip": 0.888
               }
             }
           ]
         },
         {
-          "name": "high_water",
-          "months": [6, 7, 8, 9, 10],
-          "periods": {
-            "peak": ["07:00-23:00"],
-            "flat": ["07:00-23:00"],
-            "valley": ["23:00-24:00", "00:00-07:00"]
-          },
+          "name": "winter_summer",
+          "months": [1, 2, 6, 7, 8, 12],
           "tiers": [
             {
-              "up_to": 180,
+              "up_to": 200,
               "rates": {
-                "valley": 0.175,
-                "flat": 0.5224,
-                "peak": 0.5224,
-                "tip": 0.5224
+                "valley": 0.588,
+                "flat": 0.588,
+                "peak": 0.588,
+                "tip": 0.588
               }
             },
             {
-              "up_to": 280,
+              "up_to": 450,
               "rates": {
-                "valley": 0.275,
-                "flat": 0.6224,
-                "peak": 0.6224,
-                "tip": 0.6224
+                "valley": 0.638,
+                "flat": 0.638,
+                "peak": 0.638,
+                "tip": 0.638
               }
             },
             {
               "up_to": null,
               "rates": {
-                "valley": 0.475,
-                "flat": 0.8224,
-                "peak": 0.8224,
-                "tip": 0.8224
+                "valley": 0.888,
+                "flat": 0.888,
+                "peak": 0.888,
+                "tip": 0.888
               }
             }
           ]
