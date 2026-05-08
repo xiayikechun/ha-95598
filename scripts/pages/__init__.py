@@ -1,1 +1,1 @@
-"""Page objects for authenticated SGCC pages."""
+"""Page objects for authenticated 95598 pages."""

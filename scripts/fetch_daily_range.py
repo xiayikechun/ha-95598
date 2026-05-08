@@ -16,7 +16,7 @@ LOCAL_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Fetch SGCC daily usage data for an explicit date range.")
+    parser = argparse.ArgumentParser(description="Fetch 95598 daily usage data for an explicit date range.")
     parser.add_argument("--start", required=True, help="Start date, format YYYY-MM-DD.")
     parser.add_argument("--end", required=True, help="End date, format YYYY-MM-DD.")
     parser.add_argument(

@@ -1,4 +1,4 @@
-"""Dump SGCC frontend Vue state and network summaries for API research."""
+"""Dump 95598 frontend Vue state and network summaries for API research."""
 
 from __future__ import annotations
 
@@ -149,8 +149,8 @@ def _normalize_page(label: str, selected_data: list[dict[str, Any]]) -> dict[str
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Probe SGCC frontend Vue state and network requests.")
-    parser.add_argument("--user-id", help="Known SGCC user id. When set, the probe can skip user list parsing.")
+    parser = argparse.ArgumentParser(description="Probe 95598 frontend Vue state and network requests.")
+    parser.add_argument("--user-id", help="Known 95598 user id. When set, the probe can skip user list parsing.")
     parser.add_argument("--skip-user-list", action="store_true", help="Do not open the My page to parse user ids.")
     parser.add_argument("--qr-only", action="store_true", help="Skip password login and use QR-code login directly.")
     args = parser.parse_args()

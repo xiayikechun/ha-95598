@@ -23,7 +23,7 @@ DATA_DIR = ROOT_DIR / "data"
 
 
 class LoginManager:
-    """Owns all SGCC login, session restore, and login fallback behavior."""
+    """Owns all 95598 login, session restore, and login fallback behavior."""
 
     def __init__(
         self,

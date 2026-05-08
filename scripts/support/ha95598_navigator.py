@@ -9,8 +9,8 @@ from selenium.webdriver.support.wait import WebDriverWait
 from scripts.const import BALANCE_URL, HOME_URL, LOGIN_URL
 
 
-class SgccNavigator:
-    """Navigation helpers for authenticated SGCC pages."""
+class Ha95598Navigator:
+    """Navigation helpers for authenticated 95598 pages."""
 
     def __init__(
         self,

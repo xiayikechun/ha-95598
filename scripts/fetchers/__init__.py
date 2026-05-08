@@ -1,1 +1,1 @@
-"""Alternative SGCC data fetch flows."""
+"""Alternative 95598 data fetch flows."""

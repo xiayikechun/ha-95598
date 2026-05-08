@@ -9,7 +9,7 @@ from scripts.const import HOME_URL, LOGIN_URL
 
 
 class SessionManager:
-    """Persist and restore SGCC browser session state."""
+    """Persist and restore 95598 browser session state."""
 
     def __init__(self, session_file: Path, can_use_session, log_page_state, step_sleep):
         self.session_file = session_file

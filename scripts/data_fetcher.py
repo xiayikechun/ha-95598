@@ -22,7 +22,7 @@ from scripts.support.page_tracer import PageTracer
 from scripts.support.session_manager import SessionManager
 from scripts.support.credentials import LoginCredential, mask_account
 from scripts.support.login_manager import LoginManager
-from scripts.support.sgcc_navigator import SgccNavigator
+from scripts.support.ha95598_navigator import Ha95598Navigator
 
 from scripts.const import BALANCE_URL, ELECTRIC_BILL_SUMMARY_URL
 
@@ -54,7 +54,7 @@ class DataFetcher:
         self.tou_price_resolver = TimeOfUsePriceResolver()
         self.page_tracer = PageTracer(DATA_DIR / "pages")
         self.session_manager = SessionManager(
-            session_file=DATA_DIR / "sgcc_session.json",
+            session_file=DATA_DIR / "ha_95598_session.json",
             can_use_session=self._can_use_session,
             log_page_state=self._log_page_state,
             step_sleep=self._step_sleep,
@@ -72,7 +72,7 @@ class DataFetcher:
             click_button=self._click_button,
         )
         self.tencent_captcha = self.login_manager.tencent_captcha
-        self.navigator = SgccNavigator(
+        self.navigator = Ha95598Navigator(
             driver_wait_time=self.DRIVER_IMPLICITY_WAIT_TIME,
             login_manager=self.login_manager,
             tencent_captcha=self.tencent_captcha,

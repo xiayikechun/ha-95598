@@ -1,4 +1,4 @@
-# SGCC 95598 for Home Assistant
+# 95598 for Home Assistant
 
 把国家电网 `95598` 的电量、电费、余额和历史用电数据同步到 Home Assistant。
 
@@ -181,8 +181,8 @@ PUBLISH_TOU_DETAIL_SENSORS=true
 | 文件 | 说明 |
 | --- | --- |
 | `homeassistant.db` | SQLite 历史数据 |
-| `sgcc_cache.json` | 当前状态和同步进度 |
-| `sgcc_session.json` | 登录会话 |
+| `ha_95598_cache.json` | 当前状态和同步进度 |
+| `ha_95598_session.json` | 登录会话 |
 | `pages/` | 页面追踪和错误快照 |
 | `login_qr_code.png` | 二维码登录临时文件 |
 

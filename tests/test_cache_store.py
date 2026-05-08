@@ -4,7 +4,7 @@ from scripts.support.cache_store import CacheStore
 
 
 def test_cache_store_round_trip(tmp_path) -> None:
-    cache_file = tmp_path / "sgcc_cache.json"
+    cache_file = tmp_path / "ha_95598_cache.json"
     store = CacheStore(cache_file)
 
     store.save_partial_data("user1", balance=1.23, last_daily_date="2026-04-30")
@@ -16,7 +16,7 @@ def test_cache_store_round_trip(tmp_path) -> None:
 
 
 def test_cache_store_skip_startup_fetch_only_when_complete_and_current(tmp_path) -> None:
-    cache_file = tmp_path / "sgcc_cache.json"
+    cache_file = tmp_path / "ha_95598_cache.json"
     store = CacheStore(cache_file)
 
     assert store.should_skip_startup_fetch() is False

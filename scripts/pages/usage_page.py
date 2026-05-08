@@ -2,7 +2,7 @@ from scripts.const import ELECTRIC_USAGE_URL
 
 
 class UsagePage:
-    """Operations for the SGCC electricity usage page."""
+    """Operations for the 95598 electricity usage page."""
 
     def __init__(self, navigator, log_page_state, step_sleep):
         self.navigator = navigator

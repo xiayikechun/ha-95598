@@ -1,1 +1,1 @@
-"""SGCC scraper service package."""
+"""95598 data sync service package."""

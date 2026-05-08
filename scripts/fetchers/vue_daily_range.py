@@ -6,7 +6,7 @@ from selenium.webdriver.common.by import By
 
 
 class VueDailyRangeCollector:
-    """Collect daily usage rows by invoking the SGCC daily Vue component."""
+    """Collect daily usage rows by invoking the 95598 daily Vue component."""
 
     def __init__(self, click_button, step_sleep, log_page_state):
         self._click_button = click_button
@@ -27,7 +27,7 @@ class VueDailyRangeCollector:
         rows = [row for row in rows if row is not None]
         rows.sort(key=lambda row: row["date"])
         logging.info(
-            "Collected %s daily usage rows from SGCC range %s to %s.",
+            "Collected %s daily usage rows from 95598 range %s to %s.",
             len(rows),
             start_date,
             end_date,

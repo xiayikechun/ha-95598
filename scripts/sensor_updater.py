@@ -52,19 +52,19 @@ class SensorUpdater:
         self.mqtt_password = os.getenv("MQTT_PASSWORD", "").strip()
         self.mqtt_client_id = os.getenv("MQTT_CLIENT_ID", f"ha-95598-{os.getpid()}")
         self.discovery_prefix = os.getenv("MQTT_DISCOVERY_PREFIX", "homeassistant").strip("/") or "homeassistant"
-        self.state_prefix = os.getenv("MQTT_STATE_PREFIX", "sgcc_electricity").strip("/") or "sgcc_electricity"
+        self.state_prefix = os.getenv("MQTT_STATE_PREFIX", "ha_95598").strip("/") or "ha_95598"
         self.mqtt_qos = int(os.getenv("MQTT_QOS", 1))
         self.mqtt_retain = os.getenv("MQTT_RETAIN", "true").lower() == "true"
         self.publish_tou_detail_sensors = tou_detail_enabled()
         self._mqtt_client = None
         self._mqtt_connected = False
         self.notifier = build_notifier()
-        self.cache_store = CacheStore(ROOT_DIR / "data" / "sgcc_cache.json")
+        self.cache_store = CacheStore(ROOT_DIR / "data" / "ha_95598_cache.json")
         self.db = SqliteDB()
 
     def _device_payload(self, user_id: str):
         return {
-            "identifiers": [f"sgcc_{user_id}"],
+            "identifiers": [f"ha_95598_{user_id}"],
             "name": f"95598-{user_id[-4:]}",
             "manufacturer": "ha-95598",
             "model": "ha-95598",

@@ -8,7 +8,7 @@ from scripts.support.tou_price import TimeOfUsePriceResolver
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 DB_PATH = DATA_DIR / "homeassistant.db"
-CACHE_PATH = DATA_DIR / "sgcc_cache.json"
+CACHE_PATH = DATA_DIR / "ha_95598_cache.json"
 
 
 def show_sqlite_db() -> None:

@@ -1,4 +1,4 @@
-"""Helpers for reading normalized data from SGCC Vue page state."""
+"""Helpers for reading normalized data from 95598 Vue page state."""
 
 from __future__ import annotations
 

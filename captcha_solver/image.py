@@ -10,7 +10,7 @@ from PIL import Image
 
 """Reusable image-based captcha solvers.
 
-This module intentionally avoids SGCC- or Tencent-specific DOM logic.
+This module intentionally avoids 95598- or Tencent-specific DOM logic.
 It only deals with image capture/cropping and point-click image matching
 so it can be reused by other integrations.
 """

@@ -1,7 +1,7 @@
 from scripts.fetchers.vue_daily_range import VueDailyRangeCollector
 
 
-def test_normalize_daily_range_row_maps_sgcc_fields():
+def test_normalize_daily_range_row_maps_95598_fields():
     row = VueDailyRangeCollector._normalize_row(
         {
             "date": "2026-05-01",

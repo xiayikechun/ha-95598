@@ -31,7 +31,7 @@ def parse_args():
     )
     parser.add_argument("--source-db", default=str(DEFAULT_SOURCE_DB), help="ha-95598 SQLite database path.")
     parser.add_argument("--ha-db", default=str(DEFAULT_HA_DB), help="Home Assistant recorder SQLite database path.")
-    parser.add_argument("--user-id", required=True, help="SGCC user id stored in ha-95598 SQLite.")
+    parser.add_argument("--user-id", required=True, help="95598 user id stored in ha-95598 SQLite.")
     parser.add_argument(
         "--usage-statistic-id",
         required=True,
