@@ -1,6 +1,7 @@
 import argparse
 import shutil
 import sqlite3
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -146,43 +147,73 @@ def upsert_statistics_points(conn: sqlite3.Connection, metadata_id: int, points:
     )
 
 
-def extend_future_statistics(conn: sqlite3.Connection, metadata_id: int, points: list[StatisticPoint]) -> int:
+def update_existing_statistics_rows(
+    conn: sqlite3.Connection,
+    table: str,
+    metadata_id: int,
+    points: list[StatisticPoint],
+) -> int:
     first_ts = points[0].start_ts
     last_point = points[-1]
-    point_by_ts = {point.start_ts: point for point in points}
+    point_timestamps = [point.start_ts for point in points]
     cursor = conn.cursor()
     try:
         cursor.execute(
-            """
+            f"""
             SELECT id, start_ts
-            FROM statistics
-            WHERE metadata_id = ? AND start_ts >= ?
+            FROM {table}
+            WHERE metadata_id = ? AND start_ts >= ? AND start_ts <= ?
             ORDER BY start_ts
             """,
-            (metadata_id, first_ts),
+            (metadata_id, first_ts, last_point.start_ts),
         )
         rows = cursor.fetchall()
         updates = []
         for row_id, start_ts in rows:
-            point = point_by_ts.get(float(start_ts), last_point if float(start_ts) > last_point.start_ts else None)
-            if point is None:
+            ts = float(start_ts)
+            point_index = bisect_right(point_timestamps, ts) - 1
+            if point_index < 0:
                 continue
+            point = points[point_index] if point_index < len(points) else last_point
             updates.append((point.state, point.sum, row_id))
-        cursor.executemany("UPDATE statistics SET state = ?, sum = ? WHERE id = ?", updates)
+        cursor.executemany(f"UPDATE {table} SET state = ?, sum = ? WHERE id = ?", updates)
         return len(updates)
     finally:
         cursor.close()
 
 
+def normalize_sum_to_state(conn: sqlite3.Connection, metadata_id: int) -> dict[str, int]:
+    results = {}
+    for table in ("statistics", "statistics_short_term"):
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                f"""
+                UPDATE {table}
+                SET sum = state
+                WHERE metadata_id = ?
+                  AND state IS NOT NULL
+                  AND (sum IS NULL OR ABS(sum - state) > 0.000001)
+                """,
+                (metadata_id,),
+            )
+            results[table] = cursor.rowcount
+        finally:
+            cursor.close()
+    return results
+
+
 def backfill_one_statistic(conn: sqlite3.Connection, statistic_id: str, points: list[StatisticPoint]) -> dict:
     metadata_id = get_metadata_id(conn, statistic_id)
     upsert_statistics_points(conn, metadata_id, points)
-    updated = extend_future_statistics(conn, metadata_id, points)
+    updated_statistics = update_existing_statistics_rows(conn, "statistics", metadata_id, points)
+    updated_short_term = update_existing_statistics_rows(conn, "statistics_short_term", metadata_id, points)
     return {
         "statistic_id": statistic_id,
         "metadata_id": metadata_id,
         "boundary_points": len(points),
-        "updated_existing_rows": updated,
+        "updated_statistics_rows": updated_statistics,
+        "updated_short_term_rows": updated_short_term,
         "first": points[0].sum,
         "last": points[-1].sum,
     }
@@ -213,6 +244,8 @@ def main():
     try:
         usage_result = backfill_one_statistic(conn, args.usage_statistic_id, usage_points)
         charge_result = backfill_one_statistic(conn, args.charge_statistic_id, charge_points)
+        usage_result["normalized"] = normalize_sum_to_state(conn, usage_result["metadata_id"])
+        charge_result["normalized"] = normalize_sum_to_state(conn, charge_result["metadata_id"])
         conn.commit()
     except Exception:
         conn.rollback()

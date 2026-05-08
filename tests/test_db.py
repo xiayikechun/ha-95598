@@ -186,6 +186,7 @@ def test_sqlite_summary_helpers(tmp_path) -> None:
         month_summary = db.get_current_month_daily_summary()
         year_summary = db.get_current_year_daily_summary()
         total_monthly_summary = db.get_total_monthly_summary()
+        total_daily_summary = db.get_total_daily_summary()
         history = db.get_recent_daily_history(days=30)
 
         assert month_summary is not None
@@ -195,6 +196,7 @@ def test_sqlite_summary_helpers(tmp_path) -> None:
         assert year_summary["period"] == current_year
         assert year_summary["charge"] == 2.11
         assert total_monthly_summary == {"usage": 146.0, "charge": 64.17}
+        assert total_daily_summary == {"usage": 5.26, "charge": 2.11}
         assert history is not None
         assert history["latest_date"] == today
         assert history["series_days"] == 1
