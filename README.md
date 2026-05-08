@@ -10,9 +10,15 @@
 [![Platforms](https://img.shields.io/badge/platform-amd64%20%7C%20arm64-555.svg)](.github/workflows/docker-publish.yml)
 [![Data](https://img.shields.io/badge/storage-SQLite-003B57.svg)](#数据和文件)
 
-本项目会定时登录 [`95598`](https://95598.cn/)，获取余额、日/月/年用电量、电费和最近 90 天日历史，通过 MQTT Discovery 发布到 Home Assistant，并把结构化历史数据保存到本地 SQLite。
+本项目会定时登录 [`95598`](https://95598.cn/)，获取余额、日/月/年用电量、电费和日用电历史，通过 MQTT Discovery 发布到 Home Assistant，并把结构化历史数据保存到本地 SQLite。
 
 项目基于 [ARC-MX/sgcc_electricity_new](https://github.com/ARC-MX/sgcc_electricity_new) 整理和重构，在此向原作者表达谢意和致敬。
+
+## 使用声明
+
+本项目仅用于同步你本人有权访问的国家电网 `95598` 账户数据到本地 Home Assistant。请勿用于批量采集、代抓、共享账号、绕过访问控制或任何违反服务条款、法律法规的场景。
+
+运行本项目会处理账号、户号、用电地址、电费电量等个人信息。请妥善保护 `.env`、`data/`、日志、截图和验证码样本，不要把这些文件提交到公开仓库或分享给他人。
 
 ## 效果预览
 
@@ -45,7 +51,9 @@
 - 自动同步国家电网 `95598` 账户数据。
 - 通过 MQTT Discovery 自动创建设备和实体。
 - 保存日/月/年历史数据到 SQLite。
-- 提供最近 90 天日用电图表数据。
+- 提供日用电历史图表数据；日常同步会补最近 `7` 或 `30` 天，数据库已有历史会继续保留。
+- 支持按指定日期范围补充日用电量和分时数据。
+- 支持把本地日数据回填到 Home Assistant 能源面板统计库。
 - 支持无人值守登录、二维码登录兜底，可选 Telegram 推送登录二维码和数据停更告警。
 - 支持可选谷、平、峰、尖分时细项实体。
 - 使用 `Docker + Xvfb + Chromium + Selenium` 运行，尽量贴近真实浏览器环境。
@@ -122,7 +130,11 @@ docker compose logs -f ha-95598
 - 是否启用无人值守登录、二维码兜底，以及二维码过期后是否自动刷新重发。
 - 是否启用 Telegram 通知，当前用于推送登录二维码和数据停更告警。
 
-电费估算使用 [tou_price_config.json](config/tou_price_config.json)。仓库内默认配置是四川居民分时电价示例，其他地区需要按当地规则调整后再使用日电费估算。
+> [!IMPORTANT]
+> 日电费估算依赖 [tou_price_config.json](config/tou_price_config.json)。
+> 仓库内默认配置只是湖南居民阶梯电价示例，不一定适用于你的地区。
+> 这份湖南示例按阶梯电价处理，未包含分时价；如果你的地区执行分时电价，需要自行补充谷、平、峰、尖价格。
+> 使用前请按当地电价、阶梯规则和分时规则调整，否则“最新日电费”“本月电费”等估算值可能不准确。
 
 ## Home Assistant
 
@@ -186,6 +198,30 @@ docker compose run --rm ha-95598 python3 -m scripts.show_db
 .venv/bin/python -m scripts.show_db
 ```
 
+按日期范围补充日用电数据：
+
+```bash
+docker compose run --rm ha-95598 python3 -m scripts.fetch_daily_range --start 2026-01-01 --end 2026-01-31
+```
+
+这个命令会复用同一套登录流程，抓取指定日期范围内的日用电量和谷、平、峰、尖分时数据，计算日电费后写入 SQLite，并刷新 Home Assistant 的日历史和汇总实体。它和日常定时同步是并列入口，不会改写当天同步进度。
+
+把本地日数据回填到 Home Assistant 能源面板统计库：
+
+```bash
+docker stop ha
+python3 -m scripts.tools.backfill_ha_energy_statistics \
+  --source-db data/homeassistant.db \
+  --ha-db /home/pi/ha/config/home-assistant_v2.db \
+  --user-id 你的户号 \
+  --usage-statistic-id sensor.total_electricity_usage_xxxx \
+  --charge-statistic-id sensor.total_electricity_charge_xxxx \
+  --apply
+docker start ha
+```
+
+这个工具会先备份 HA recorder 数据库，再按 `daily_usage.date` 写入长期统计，用于修正能源面板历史日期。`xxxx` 是户号后四位，实体 ID 以你 HA 实际生成为准。
+
 ## 更新
 
 使用已发布镜像：
@@ -215,13 +251,13 @@ docker compose -f docker-compose.dev.yml logs -f ha-95598
 
 ```bash
 python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt pytest
+.venv/bin/pip install -r requirements-dev.txt
 ```
 
 代码检查：
 
 ```bash
-python3 -m py_compile scripts/*.py scripts/captcha/*.py scripts/support/*.py tests/*.py
+python3 -m py_compile scripts/*.py scripts/fetchers/*.py scripts/pages/*.py scripts/support/*.py scripts/tools/*.py captcha_solver/*.py tests/*.py
 ```
 
 单元测试：
@@ -276,26 +312,6 @@ TG_API_BASE_URL="https://tg-api.example.com"
 不能保证。
 
 点选验证码是 best-effort 方案，当前会尽量按图形轮廓和相似度去匹配；但题型、背景和风控策略会变化，所以成功率不是固定值。低置信时程序会主动刷新验证码，必要时会回退到二维码登录。
-
-`captcha_solver` 自身是自动运行的：它会自动保存成功、失败和低置信样本到 `data/captcha_samples/`，并基于历史失败样本提高保守阈值，避免重复点击同类低质量解。可配置自动刷新次数：
-
-```env
-CAPTCHA_POINT_CLICK_MAX_REFRESHES=4
-```
-
-自动离线回放默认关闭。如果你在自己的环境里迭代 solver，可以开启：
-
-```env
-CAPTCHA_AUTO_REPLAY=true
-```
-
-开启后，每次同步任务结束会低频扫描本地样本、生成 `data/captcha_samples/replay_summary.json`，并把汇总写入 `learning_state.json`。它只处理本地图片，不联网，不打开浏览器。
-
-失败或低置信样本会保存在 `data/pages/` 和 `data/captcha_samples/`，可以用下面命令离线分析：
-
-```bash
-python3 -m captcha_solver.tools.replay_point_click --summary-only
-```
 
 ### 为什么镜像比较大
 

@@ -50,7 +50,7 @@ class SensorUpdater:
         self.mqtt_port = int(os.getenv("MQTT_PORT", 1883))
         self.mqtt_username = os.getenv("MQTT_USERNAME", "").strip()
         self.mqtt_password = os.getenv("MQTT_PASSWORD", "").strip()
-        self.mqtt_client_id = os.getenv("MQTT_CLIENT_ID", "sgcc_electricity")
+        self.mqtt_client_id = os.getenv("MQTT_CLIENT_ID", f"ha-95598-{os.getpid()}")
         self.discovery_prefix = os.getenv("MQTT_DISCOVERY_PREFIX", "homeassistant").strip("/") or "homeassistant"
         self.state_prefix = os.getenv("MQTT_STATE_PREFIX", "sgcc_electricity").strip("/") or "sgcc_electricity"
         self.mqtt_qos = int(os.getenv("MQTT_QOS", 1))
@@ -148,6 +148,16 @@ class SensorUpdater:
         if message.rc != mqtt.MQTT_ERR_SUCCESS:
             self._mqtt_connected = False
             raise RuntimeError(f"Message publish failed: {mqtt.error_string(message.rc)}")
+
+    def close(self):
+        if self._mqtt_client is None:
+            return
+        try:
+            self._mqtt_client.loop_stop()
+            self._mqtt_client.disconnect()
+        finally:
+            self._mqtt_client = None
+            self._mqtt_connected = False
 
     def _sensor_object_id(self, sensor_name: str) -> str:
         if sensor_name.startswith("sensor."):

@@ -2,31 +2,31 @@ import logging
 import os
 import re
 import time
-import json
-
-import base64
 from datetime import datetime
-from datetime import timedelta
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.wait import WebDriverWait
+from scripts.fetchers.vue_state import (
+    normalize_balance,
+    normalize_bill_detail,
+    normalize_usage,
+    selected_vue_data,
+)
+from scripts.pages.usage_page import UsagePage
 from scripts.sensor_updater import SensorUpdater
 from scripts.support.browser_factory import create_chromium_driver
 from scripts.support.data_persister import DataPersister
 from scripts.support.error_watcher import ErrorWatcher
-from scripts.support.notifier import build_notifier
 from typing import Optional
 from scripts.support.page_tracer import PageTracer
 from scripts.support.session_manager import SessionManager
 from scripts.support.credentials import LoginCredential, mask_account
-from captcha_solver.tencent import TencentCaptchaHandler
+from scripts.support.login_manager import LoginManager
+from scripts.support.sgcc_navigator import SgccNavigator
 
-from scripts.const import BALANCE_URL, ELECTRIC_BILL_SUMMARY_URL, ELECTRIC_USAGE_URL, HOME_URL, LOGIN_URL
+from scripts.const import BALANCE_URL, ELECTRIC_BILL_SUMMARY_URL
 
-import numpy as np
-from io import BytesIO
 from pathlib import Path
-from PIL import Image
 from scripts.support.tou_price import TimeOfUsePriceResolver
 
 
@@ -39,14 +39,10 @@ class DataFetcher:
         if 'PYTHON_IN_DOCKER' not in os.environ:
             import dotenv
             dotenv.load_dotenv(verbose=True)
-        self._credentials = credentials or [
+        self.credentials = credentials or [
             LoginCredential(account=account, password=password, label=mask_account(account))
         ]
-        self._credential_index = 0
-        self._account = self._credentials[0].account
-        self._password = self._credentials[0].password
         self.updater = updater
-        self.notifier = build_notifier()
 
         self.DRIVER_IMPLICITY_WAIT_TIME = int(os.getenv("DRIVER_IMPLICITY_WAIT_TIME", 60))
         self.RETRY_TIMES_LIMIT = int(os.getenv("RETRY_TIMES_LIMIT", 5))
@@ -63,22 +59,34 @@ class DataFetcher:
             log_page_state=self._log_page_state,
             step_sleep=self._step_sleep,
         )
-        self._login_method = "unknown"
-        self.tencent_captcha = TencentCaptchaHandler(
+        self.login_manager = LoginManager(
+            credentials=self.credentials,
+            session_manager=self.session_manager,
+            driver_wait_time=self.DRIVER_IMPLICITY_WAIT_TIME,
+            qr_wait_count=self.QR_CODE_LOGIN_WAIT_COUNT,
+            qr_wait_interval=self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT,
+            qr_refresh_limit=self.QR_CODE_LOGIN_REFRESH_LIMIT,
             trace_dir=self._trace_dir,
             log_page_state=self._log_page_state,
             step_sleep=self._step_sleep,
-            confirm_login_success=self._confirm_login_success,
+            click_button=self._click_button,
+        )
+        self.tencent_captcha = self.login_manager.tencent_captcha
+        self.navigator = SgccNavigator(
+            driver_wait_time=self.DRIVER_IMPLICITY_WAIT_TIME,
+            login_manager=self.login_manager,
+            tencent_captcha=self.tencent_captcha,
+            log_page_state=self._log_page_state,
+            step_sleep=self._step_sleep,
+            click_button=self._click_button,
+        )
+        self.usage_page = UsagePage(
+            navigator=self.navigator,
+            log_page_state=self._log_page_state,
+            step_sleep=self._step_sleep,
         )
         self._init_db()
         self.data_persister = DataPersister(self.db, self.tou_price_resolver)
-
-    def _activate_credential(self, index: int) -> LoginCredential:
-        self._credential_index = index % len(self._credentials)
-        credential = self._credentials[self._credential_index]
-        self._account = credential.account
-        self._password = credential.password
-        return credential
 
     def _init_db(self):
         self.db_type = os.getenv("DB_TYPE", "sqlite").lower()
@@ -101,25 +109,8 @@ class DataFetcher:
     def _log_page_state(self, driver, label: Optional[str] = None) -> None:
         self.page_tracer.log_page_state(driver, label)
 
-    def _clear_persisted_session(self) -> None:
-        self.session_manager.clear()
-
-    def _save_session(self, driver) -> None:
-        self.session_manager.save(driver)
-
     def _can_use_session(self, driver) -> bool:
         return SessionManager.is_session_usable(driver)
-
-    def _restore_session(self, driver) -> bool:
-        return self.session_manager.restore(driver)
-
-    def _set_login_method(self, method: str) -> None:
-        self._login_method = method
-
-    def _log_login_success(self, driver) -> None:
-        logging.info("Login success via %s on %s", self._login_method, LOGIN_URL)
-        if driver is not None:
-            self._save_session(driver)
 
     def _progress_date(self) -> str:
         return datetime.now().strftime("%Y-%m-%d")
@@ -155,295 +146,17 @@ class DataFetcher:
         WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(EC.element_to_be_clickable(click_element))
         driver.execute_script("arguments[0].click();", click_element)
 
-    def _confirm_login_success(self, driver) -> bool:
-        """Verify whether the browser has left the login page with a usable authenticated session."""
-        try:
-            current_url = driver.current_url or ""
-            if current_url.startswith(LOGIN_URL):
-                return False
-            if self._can_use_session(driver):
-                return True
-
-            driver.get(BALANCE_URL)
-            WebDriverWait(driver, min(self.DRIVER_IMPLICITY_WAIT_TIME, 10)).until(
-                lambda d: not (d.current_url or "").startswith(LOGIN_URL)
-            )
-            return self._can_use_session(driver)
-        except Exception as exc:
-            logging.debug("Failed to confirm login success after redirect: %s", exc)
-            return False
-
-    def _wait_for_post_password_login_state(self, driver, timeout: int = 12) -> str:
-        try:
-            WebDriverWait(driver, timeout).until(
-                lambda d: self._confirm_login_success(d)
-                or self.tencent_captcha.has_captcha(d)
-                or bool(self._get_error_message(d, "//div[@class='errmsg-tip']//span"))
-            )
-        except Exception:
-            pass
-
-        if self._confirm_login_success(driver):
-            return "success"
-        if self.tencent_captcha.has_captcha(driver):
-            return "captcha"
-        if self._get_error_message(driver, "//div[@class='errmsg-tip']//span"):
-            return "error"
-        return "unknown"
-
     def _get_webdriver(self):
         return create_chromium_driver(self.DRIVER_IMPLICITY_WAIT_TIME)
 
-    def _login_with_credential_rotation(self, driver, phone_code: bool = False) -> bool:
-        total_credentials = len(self._credentials)
-        for attempt in range(total_credentials):
-            credential = self._activate_credential(self._credential_index if attempt == 0 else self._credential_index + 1)
-            logging.info(
-                "Try interactive login with credential [%s/%s]: %s",
-                attempt + 1,
-                total_credentials,
-                credential.label,
-            )
-            if self._login(driver, phone_code=phone_code, allow_fallback=False):
-                return True
-            logging.info("Login credential %s did not complete password login.", credential.label)
+    def create_webdriver(self):
+        return self._get_webdriver()
 
-        logging.info("All configured login credentials failed password login. Switch to configured fallback.")
-        return self._fallback_login(driver)
+    def step_sleep(self, driver, label: Optional[str] = None, multiplier: int = 1) -> None:
+        self._step_sleep(driver, label, multiplier)
 
-    @ErrorWatcher.watch
-    def _login(self, driver, phone_code = False, allow_fallback: bool = True):
-        try:
-            driver.get(LOGIN_URL)
-            self._log_page_state(driver, "after_open_login_url")
-            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME * 3).until(EC.visibility_of_element_located((By.CLASS_NAME, "user")))
-        except:
-            logging.debug(f"Login failed, open URL: {LOGIN_URL} failed.")
-        logging.info(f"Open LOGIN_URL:{LOGIN_URL}.\r")
-        self._step_sleep(driver, "login_page_load")
-        # swtich to username-password login page
-        # 临时关闭隐式等待，避免与 WebDriverWait 叠加导致超时
-        driver.implicitly_wait(0)
-        try:
-            WebDriverWait(driver, 10).until(
-                EC.invisibility_of_element_located((By.CLASS_NAME, 'el-loading-mask')))
-        finally:
-            driver.implicitly_wait(self.DRIVER_IMPLICITY_WAIT_TIME)  # 恢复隐式等待
-
-        element = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-            EC.presence_of_element_located((By.CLASS_NAME, 'user')))
-        driver.execute_script("arguments[0].click();", element)
-        logging.info("find_element 'user'.\r")
-        self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[1]/div[1]/div[2]/span')
-        self._step_sleep(driver, "after_switch_to_password_tab")
-        # click agree button
-        self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[2]/div[1]/form/div[1]/div[3]/div/span[2]')
-        logging.info("Click the Agree option.\r")
-        self._step_sleep(driver, "after_click_agree")
-        if phone_code:
-            self._set_login_method("phone-code")
-            self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[1]/div[1]/div[3]/span')
-            input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
-            input_elements[2].send_keys(self._account)
-            logging.info("input_elements account : %s\r", mask_account(self._account))
-            self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[2]/div[2]/form/div[1]/div[2]/div[2]/div/a')
-            code = input("Input your phone verification code: ")
-            input_elements[3].send_keys(code)
-            logging.info(f"input_elements verification code: {code}.\r")
-            # click login button
-            self._click_button(driver, By.XPATH, '//*[@id="login_box"]/div[2]/div[2]/form/div[2]/div/button/span')
-            self._step_sleep(driver, "after_submit_phone_code_login")
-            logging.info("Click login button.\r")
-
-            return True
-        # 增加判空校验便于测试fallback
-        elif self._password is not None and len(self._password) > 0:
-            self._set_login_method("password")
-            # input username and password
-            input_elements = driver.find_elements(By.CLASS_NAME, "el-input__inner")
-            input_elements[0].send_keys(self._account)
-            logging.info("input_elements account : %s\r", mask_account(self._account))
-            input_elements[1].send_keys(self._password)
-            logging.info("input_elements password : ********\r")
-
-            # click login button
-            self._click_button(driver, By.CLASS_NAME, "el-button.el-button--primary")
-            self._step_sleep(driver, "after_submit_password_login")
-            logging.info("Click login button.\r")
-            post_login_state = self._wait_for_post_password_login_state(driver)
-            logging.info("Post password-login state: %s", post_login_state)
-            if post_login_state == "captcha":
-                captcha_info = self.tencent_captcha.get_info(driver)
-                logging.info(
-                    "Tencent captcha widget detected after password submit, mode=%s, prompt=%s.",
-                    captcha_info.get("mode"),
-                    captcha_info.get("prompt", ""),
-                )
-                self.tencent_captcha.capture_state(driver, "after_submit_password_login_tencent_captcha")
-                if captcha_info.get("mode") == "point_click" and self.tencent_captcha.solve_point_click_captcha(driver):
-                    return True
-                if not allow_fallback:
-                    return False
-                logging.info("Tencent captcha local solver did not complete login. Switch to QR-code login fallback.")
-                return self._fallback_login(driver)
-            if self._confirm_login_success(driver):
-                return True
-            if post_login_state == "error":
-                error_message = self._get_error_message(driver, "//div[@class='errmsg-tip']//span")
-                logging.info(
-                    "Password login returned a page error without a usable session: %s. Switch to QR-code login fallback.",
-                    error_message or "<empty>",
-                )
-                self._log_page_state(driver, "after_submit_password_login_error")
-                try:
-                    presence = self.tencent_captcha.get_presence_snapshot(driver)
-                    presence_path = self._trace_dir() / "after_submit_password_login_error.tencent_presence.json.txt"
-                    presence_path.write_text(
-                        json.dumps(presence, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    )
-                    logging.info("Saved Tencent presence snapshot to %s", presence_path)
-                except Exception as exc:
-                    logging.info("Failed to save Tencent presence snapshot: %s", exc)
-                if self.tencent_captcha.has_captcha(driver):
-                    self.tencent_captcha.capture_state(driver, "after_submit_password_login_error_tencent_captcha")
-                if not allow_fallback:
-                    return False
-                return self._fallback_login(driver)
-            if post_login_state == "unknown":
-                logging.info("Password login result is still unknown after waiting. Capture page state before QR-code fallback.")
-                self._log_page_state(driver, "after_submit_password_login_unknown")
-            logging.info("Tencent captcha was not detected after password submit. Switch to QR-code login fallback.")
-        if not allow_fallback:
-            return False
-        return self._fallback_login(driver)
-
-    def _get_error_message(self, driver, path) -> Optional[str]:
-        """获取错误信息，如果不存在则返回 None"""
-        # 关闭隐式等待
-        driver.implicitly_wait(0)
-        try:
-            element = driver.find_element(By.XPATH, path)
-            return element.text
-        except Exception:
-            return None
-        finally:
-            driver.implicitly_wait(self.DRIVER_IMPLICITY_WAIT_TIME)  # 恢复隐式等待
-
-    def _fallback_login(self, driver) -> bool:
-        """使用 fallback 登录"""
-        fallback = os.getenv("LOGIN_FALLBACK")
-        if fallback == 'qrcode':
-            self._set_login_method("qrcode")
-            return self._qr_login(driver)
-        return False
-
-    def _qr_login(self, driver) -> bool:
-        logging.info("qrcode login start")
-        element = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-            EC.presence_of_element_located((By.CLASS_NAME, 'qr_code')))
-        driver.execute_script("arguments[0].click();", element)
-        logging.info("switch to qrcode mode")
-
-        self._step_sleep(driver, "after_switch_to_qrcode_mode")
-
-        qr_code_path = DATA_DIR / "login_qr_code.png"
-        for refresh_index in range(self.QR_CODE_LOGIN_REFRESH_LIMIT + 1):
-            qrElement = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                EC.visibility_of_element_located((By.XPATH, "//div[@class='sweepCodePic']//img")))
-            logging.info("find imgLogin element")
-
-            img_src = qrElement.get_attribute('src')
-            if img_src.startswith('data:image'):
-                base64_data = img_src.split(',')[1]
-                img_screenshot = base64.b64decode(base64_data)
-            else:
-                logging.info('qrcode img src not base64')
-                img_screenshot = qrElement.screenshot_as_png
-
-            DATA_DIR.mkdir(parents=True, exist_ok=True)
-            with open(qr_code_path, "wb") as f:
-                f.write(img_screenshot)
-                logging.info("save qrcode to %s", qr_code_path)
-
-            if self.notifier.send_qr_code(img_screenshot):
-                logging.info("QRCode notification sent successfully.")
-            else:
-                logging.info("Please scan the local QR code file at %s", qr_code_path)
-
-            should_refresh = False
-            for i in range(1, self.QR_CODE_LOGIN_WAIT_COUNT + 1):
-                logging.info(
-                    "qrcode check login wait[%s] count[%s] refresh[%s/%s]",
-                    self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT,
-                    i,
-                    refresh_index,
-                    self.QR_CODE_LOGIN_REFRESH_LIMIT,
-                )
-                time.sleep(self.QR_CODE_LOGIN_WAIT_TIME_INTERVAL_UNIT)
-                if driver.current_url != LOGIN_URL:
-                    self._set_login_method("qrcode")
-                    logging.info("Login success via qrcode.")
-                    return True
-
-                error = self._get_error_message(driver, "//div[@class='sweepCodePic']//div[@class='erwBg']//p")
-                if error is None:
-                    continue
-
-                logging.error("qrcode login error[%s]", error)
-                if "二维码失效" in error and refresh_index < self.QR_CODE_LOGIN_REFRESH_LIMIT:
-                    logging.info(
-                        "QR code expired, refreshing QR code and retrying [%s/%s].",
-                        refresh_index + 1,
-                        self.QR_CODE_LOGIN_REFRESH_LIMIT,
-                    )
-                    try:
-                        driver.execute_script("arguments[0].click();", qrElement)
-                        time.sleep(1)
-                    except Exception as exc:
-                        logging.warning("Failed to click expired QR code for refresh: %s", exc)
-                    should_refresh = True
-                    break
-
-                if self.tencent_captcha.has_captcha(driver):
-                    captcha_info = self.tencent_captcha.get_info(driver)
-                    logging.info(
-                        "Tencent captcha still visible during QR fallback, mode=%s, prompt=%s",
-                        captcha_info.get("mode"),
-                        captcha_info.get("prompt", ""),
-                    )
-                    self.tencent_captcha.capture_state(driver, "qrcode_login_error_tencent_captcha")
-                return False
-
-            if should_refresh:
-                continue
-
-            if refresh_index < self.QR_CODE_LOGIN_REFRESH_LIMIT:
-                logging.warning(
-                    "qrcode Login timeout, refreshing QR code and retrying [%s/%s].",
-                    refresh_index + 1,
-                    self.QR_CODE_LOGIN_REFRESH_LIMIT,
-                )
-                try:
-                    driver.execute_script("arguments[0].click();", qrElement)
-                    time.sleep(1)
-                except Exception as exc:
-                    logging.warning("Failed to refresh QR code after timeout: %s", exc)
-                continue
-
-            logging.warning("qrcode Login timeout")
-            break
-
-        if self.tencent_captcha.has_captcha(driver):
-            captcha_info = self.tencent_captcha.get_info(driver)
-            logging.info(
-                "Tencent captcha still visible after QR timeout, mode=%s, prompt=%s",
-                captcha_info.get("mode"),
-                captcha_info.get("prompt", ""),
-            )
-            self.tencent_captcha.capture_state(driver, "qrcode_login_timeout_tencent_captcha")
-
-        return False
+    def log_page_state(self, driver, label: Optional[str] = None) -> None:
+        self._log_page_state(driver, label)
 
     def fetch(self):
 
@@ -451,171 +164,91 @@ class DataFetcher:
 
         driver = self._get_webdriver()
         ErrorWatcher.instance().set_driver(driver)
-        self._set_login_method("unknown")
-
-        self._step_sleep(driver, "after_webdriver_init")
-        logging.info("Webdriver initialized.")
         updater = self.updater or SensorUpdater()
 
         try:
-            if self._restore_session(driver):
-                self._set_login_method("restored-session")
-                logging.info("Skip interactive login because a valid session was restored.")
-            else:
-                if self._login_with_credential_rotation(driver):
-                    if self._login_method == "unknown":
-                        self._set_login_method("password")
-                else:
-                    logging.info("login unsuccessed !")
-                    raise Exception("login unsuccessed")
+            self._step_sleep(driver, "after_webdriver_init")
+            logging.info("Webdriver initialized.")
+            self.login_manager.restore_or_login(driver)
+
+            self._step_sleep(driver, "after_login_success")
+            logging.info(f"Try to get the userid list")
+            user_id_list = self.navigator.get_user_ids(driver)
+            logging.info(f"Here are a total of {len(user_id_list)} userids, which are {user_id_list} among which {self.IGNORE_USER_ID} will be ignored.")
+            self._step_sleep(driver, "after_get_user_ids")
+
+            for userid_index, user_id in enumerate(user_id_list):
+                try:
+                    if user_id in self.IGNORE_USER_ID:
+                        logging.info(f"The user ID {user_id} will be ignored in user_id_list")
+                        continue
+
+                    progress = updater.get_progress(user_id)
+                    should_open_balance_page = not (
+                        self._is_progress_current(progress)
+                        and self._has_completed_stage(progress, "balance")
+                    )
+
+                    if should_open_balance_page:
+                        driver.get(BALANCE_URL)
+                        self._log_page_state(driver, "after_open_balance_url")
+                        self._step_sleep(driver, "after_open_balance_url")
+                        current_userid = self.navigator.ensure_target_userid(driver, userid_index, expected_user_id=user_id)
+                        self._step_sleep(driver, f"after_choose_balance_user_{userid_index}")
+                        if current_userid in self.IGNORE_USER_ID:
+                            logging.info(f"The user ID {current_userid} will be ignored in user_id_list")
+                            continue
+                    else:
+                        logging.info(
+                            "Skip opening balance page for %s because today's progress already passed balance stage.",
+                            user_id,
+                        )
+
+                    (
+                        balance,
+                        last_daily_date,
+                        last_daily_usage,
+                        last_daily_charge,
+                        yearly_charge,
+                        yearly_usage,
+                        month_charge,
+                        month_usage,
+                        valley_usage,
+                        flat_usage,
+                        peak_usage,
+                        tip_usage,
+                    ) = self._get_all_data(driver, user_id, userid_index, updater)
+                    updater.update_one_userid(
+                        user_id=user_id,
+                        balance=balance,
+                        last_daily_date=last_daily_date,
+                        last_daily_usage=last_daily_usage,
+                        yearly_charge=yearly_charge,
+                        yearly_usage=yearly_usage,
+                        month_charge=month_charge,
+                        month_usage=month_usage,
+                        last_daily_charge=last_daily_charge,
+                        valley_usage=valley_usage,
+                        flat_usage=flat_usage,
+                        peak_usage=peak_usage,
+                        tip_usage=tip_usage,
+                    )
+
+                    self._step_sleep(driver, f"after_update_user_state_{user_id}")
+                except Exception as e:
+                    if userid_index != len(user_id_list) - 1:
+                        logging.info(f"The current user {user_id} data fetching failed {e}, the next user data will be fetched.")
+                    else:
+                        logging.info(f"The user {user_id} data fetching failed, {e}")
+                        logging.info("Webdriver will quit after processing the user list.")
+                    continue
         except Exception as e:
             logging.error(
                 f"Webdriver quit abnormly, reason: {e}. {self.RETRY_TIMES_LIMIT} retry times left.")
-            driver.quit()
             raise
-
-        self._log_login_success(driver)
-        self._step_sleep(driver, "after_login_success")
-        logging.info(f"Try to get the userid list")
-        user_id_list = self._get_user_ids(driver)
-        logging.info(f"Here are a total of {len(user_id_list)} userids, which are {user_id_list} among which {self.IGNORE_USER_ID} will be ignored.")
-        self._step_sleep(driver, "after_get_user_ids")
-
-        for userid_index, user_id in enumerate(user_id_list):
-            try:
-                if user_id in self.IGNORE_USER_ID:
-                    logging.info(f"The user ID {user_id} will be ignored in user_id_list")
-                    continue
-
-                progress = updater.get_progress(user_id)
-                should_open_balance_page = not (
-                    self._is_progress_current(progress)
-                    and self._has_completed_stage(progress, "balance")
-                )
-
-                if should_open_balance_page:
-                    driver.get(BALANCE_URL)
-                    self._log_page_state(driver, "after_open_balance_url")
-                    self._step_sleep(driver, "after_open_balance_url")
-                    current_userid = self._ensure_target_userid(driver, userid_index, expected_user_id=user_id)
-                    self._step_sleep(driver, f"after_choose_balance_user_{userid_index}")
-                    if current_userid in self.IGNORE_USER_ID:
-                        logging.info(f"The user ID {current_userid} will be ignored in user_id_list")
-                        continue
-                else:
-                    logging.info(
-                        "Skip opening balance page for %s because today's progress already passed balance stage.",
-                        user_id,
-                    )
-
-                (
-                    balance,
-                    last_daily_date,
-                    last_daily_usage,
-                    last_daily_charge,
-                    yearly_charge,
-                    yearly_usage,
-                    month_charge,
-                    month_usage,
-                    valley_usage,
-                    flat_usage,
-                    peak_usage,
-                    tip_usage,
-                ) = self._get_all_data(driver, user_id, userid_index, updater)
-                updater.update_one_userid(
-                    user_id=user_id,
-                    balance=balance,
-                    last_daily_date=last_daily_date,
-                    last_daily_usage=last_daily_usage,
-                    yearly_charge=yearly_charge,
-                    yearly_usage=yearly_usage,
-                    month_charge=month_charge,
-                    month_usage=month_usage,
-                    last_daily_charge=last_daily_charge,
-                    valley_usage=valley_usage,
-                    flat_usage=flat_usage,
-                    peak_usage=peak_usage,
-                    tip_usage=tip_usage,
-                )
-
-                self._step_sleep(driver, f"after_update_user_state_{user_id}")
-            except Exception as e:
-                if userid_index != len(user_id_list) - 1:
-                    logging.info(f"The current user {user_id} data fetching failed {e}, the next user data will be fetched.")
-                else:
-                    logging.info(f"The user {user_id} data fetching failed, {e}")
-                    logging.info("Webdriver will quit after processing the user list.")
-                continue
-
-        driver.quit()
-
-
-    def _get_current_userid(self, driver):
-        try:
-            label = driver.find_element(By.XPATH, "//*[contains(normalize-space(.), '用电户号')]").text or ""
-            matches = re.findall(r"\b\d{13}\b", label)
-            if matches:
-                return matches[-1]
-        except Exception:
-            pass
-        try:
-            page_source = driver.page_source or ""
-            match = re.search(r"用电户号[:：\s]*([0-9]{13})", page_source)
-            if match:
-                return match.group(1)
-        except Exception:
-            pass
-        raise RuntimeError("current user id not found on page")
-
-    def _ensure_target_userid(self, driver, userid_index, expected_user_id=None):
-        try:
-            current_userid = self._get_current_userid(driver)
-            if expected_user_id and current_userid == expected_user_id:
-                return current_userid
-            if expected_user_id is None and userid_index == 0:
-                return current_userid
-        except Exception:
-            current_userid = None
-
-        self._choose_current_userid(driver, userid_index)
-        return self._get_current_userid(driver)
-
-    def _choose_current_userid(self, driver, userid_index):
-        self.tencent_captcha.clear_overlay(driver)
-        elements = driver.find_elements(By.CLASS_NAME, "button_confirm")
-        if elements:
-            self._click_button(driver, By.XPATH, f'''//*[@id="app"]/div/div[2]/div/div/div/div[2]/div[2]/div/button''')
-        self._step_sleep(driver, f"after_user_confirm_dialog_{userid_index}")
-        try:
-            self._click_button(driver, By.XPATH, "//span[contains(normalize-space(.), '切换用户')]")
-        except Exception:
-            self._click_button(driver, By.CLASS_NAME, "el-input__suffix")
-        self._step_sleep(driver, f"after_open_user_selector_{userid_index}")
-        options = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-            lambda d: [
-                option
-                for option in d.find_elements(
-                    By.XPATH,
-                    "//ul[contains(@class,'el-dropdown-menu')]//li"
-                    " | //div[contains(@class,'el-select-dropdown')]//li",
-                )
-                if option.is_displayed()
-                and "is-disabled" not in (option.get_attribute("class") or "")
-                and "disabled" not in (option.get_attribute("class") or "")
-            ]
-        )
-        if userid_index >= len(options):
-            raise IndexError(
-                f"user selector option index {userid_index} is out of range, available={len(options)}"
-            )
-        driver.execute_script("arguments[0].click();", options[userid_index])
-
-    def _open_usage_page_for_user(self, driver, userid_index):
-        driver.get(ELECTRIC_USAGE_URL)
-        self._log_page_state(driver, f"after_open_usage_url_{userid_index}")
-        self._step_sleep(driver, f"after_open_usage_url_{userid_index}")
-        self._choose_current_userid(driver, userid_index)
-        self._step_sleep(driver, f"after_choose_usage_user_{userid_index}")
+        finally:
+            updater.close()
+            driver.quit()
 
     def _open_bill_summary_page(self, driver):
         driver.get(ELECTRIC_BILL_SUMMARY_URL)
@@ -723,6 +356,21 @@ class DataFetcher:
         return True
 
     def _parse_monthly_bill_detail(self, driver):
+        try:
+            detail = normalize_bill_detail(selected_vue_data(driver))
+            if detail.get("month"):
+                return {
+                    "month": detail.get("month"),
+                    "total_usage": detail.get("usage"),
+                    "total_charge": detail.get("charge"),
+                    "valley_usage": detail.get("valley_usage") or 0.0,
+                    "flat_usage": detail.get("flat_usage") or 0.0,
+                    "peak_usage": detail.get("peak_usage") or 0.0,
+                    "tip_usage": detail.get("tip_usage") or 0.0,
+                }
+        except Exception as exc:
+            logging.debug("Failed to parse monthly bill detail from Vue state, fallback to DOM: %s", exc)
+
         try:
             cycle_text = driver.find_element(By.XPATH, "//div[contains(@class,'billInfo_cycle')]").text
             month_key = self._parse_bill_month_key(cycle_text)
@@ -916,11 +564,7 @@ class DataFetcher:
                 progress = updater.get_progress(user_id)
         #time.sleep(self.RETRY_WAIT_TIME_OFFSET_UNIT)
         # swithc to electricity usage page
-        driver.get(ELECTRIC_USAGE_URL)
-        self._log_page_state(driver, f"after_open_usage_url_for_{user_id}")
-        self._step_sleep(driver, f"after_open_usage_url_for_{user_id}")
-        self._ensure_target_userid(driver, userid_index, expected_user_id=user_id)
-        self._step_sleep(driver, f"after_choose_usage_user_for_{user_id}")
+        self.usage_page.open_for_user(driver, user_id, userid_index)
         # get data for each user id
         yearly_usage = cached.get("yearly_usage")
         yearly_charge = cached.get("yearly_charge")
@@ -1102,203 +746,15 @@ class DataFetcher:
             tip_usage,
         )
 
-    def _get_user_ids(self, driver):
-        try:
-            def has_session_expired_modal():
-                try:
-                    modal_text = driver.execute_script(
-                        """
-                        const modal = document.querySelector('.el-message-box__wrapper');
-                        if (!modal) return '';
-                        return (modal.innerText || modal.textContent || '').trim();
-                        """
-                    )
-                    if modal_text and ("登录已过期" in modal_text or "重新登录" in modal_text):
-                        return True
-                except Exception:
-                    pass
-                try:
-                    body_text = driver.find_element(By.TAG_NAME, "body").text or ""
-                    if "登录已过期" in body_text or "重新登录" in body_text:
-                        return True
-                except Exception:
-                    pass
-                return False
-
-            def relogin_after_session_expired():
-                logging.info("Detected expired session on my page, relogin and retry user list parsing.")
-                try:
-                    confirm_button = WebDriverWait(driver, 5).until(
-                        EC.element_to_be_clickable(
-                            (
-                                By.XPATH,
-                                "//div[contains(@class,'el-message-box__wrapper')]//button[contains(@class,'el-button--primary')]",
-                            )
-                        )
-                    )
-                    driver.execute_script("arguments[0].click();", confirm_button)
-                except Exception:
-                    pass
-                self.tencent_captcha.clear_overlay(driver)
-                driver.get(LOGIN_URL)
-                self._log_page_state(driver, "after_reopen_login_for_user_ids")
-                self._step_sleep(driver, "after_reopen_login_for_user_ids")
-                if not self._login(driver):
-                    raise RuntimeError("relogin failed after session expired")
-                self._step_sleep(driver, "after_relogin_for_user_ids")
-
-            def read_current_userid():
-                try:
-                    label = driver.find_element(
-                        By.XPATH,
-                        "//*[contains(normalize-space(.), '用电户号')]",
-                    ).text or ""
-                    matches = re.findall(r"\b\d{13}\b", label)
-                    if matches:
-                        return matches[-1]
-                except Exception:
-                    pass
-                try:
-                    page_source = driver.page_source or ""
-                    match = re.search(r"用电户号[:：\s]*([0-9]{13})", page_source)
-                    if match:
-                        return match.group(1)
-                except Exception:
-                    pass
-                return None
-
-            def open_user_selector():
-                trigger = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                    EC.element_to_be_clickable(
-                        (
-                            By.XPATH,
-                            "//span[contains(normalize-space(.), '切换用户')]"
-                            " | //div[contains(@class,'houseNum')]//div[contains(@class,'el-select')]//span[contains(@class,'el-input__suffix')]"
-                            " | //div[contains(@class,'houseNum')]//span[contains(normalize-space(.), '切换用户')]",
-                        )
-                    )
-                )
-                driver.execute_script("arguments[0].click();", trigger)
-                self._step_sleep(driver, "after_open_user_dropdown")
-                options = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                    lambda d: next(
-                        (
-                            visible_options
-                            for visible_options in [
-                                [
-                                    option
-                                    for option in d.find_elements(
-                                        By.XPATH,
-                                        "//ul[contains(@class,'el-dropdown-menu')]//li"
-                                        " | //div[contains(@class,'el-select-dropdown')]//li",
-                                    )
-                                    if option.is_displayed()
-                                    and "is-disabled" not in (option.get_attribute("class") or "")
-                                    and "disabled" not in (option.get_attribute("class") or "")
-                                ]
-                            ]
-                            if visible_options
-                        ),
-                        None,
-                    )
-                )
-                return options
-
-            def get_visible_user_options():
-                return [
-                    option
-                    for option in driver.find_elements(
-                        By.XPATH,
-                        "//ul[contains(@class,'el-dropdown-menu')]//li"
-                        " | //div[contains(@class,'el-select-dropdown')]//li",
-                    )
-                    if option.is_displayed()
-                    and "is-disabled" not in (option.get_attribute("class") or "")
-                    and "disabled" not in (option.get_attribute("class") or "")
-                ]
-
-            def open_my_page():
-                current_url = driver.current_url or ""
-                if not current_url.startswith(HOME_URL):
-                    driver.get(HOME_URL)
-                    self._log_page_state(driver, "after_open_home_before_my")
-                    self._step_sleep(driver, "after_open_home_before_my")
-                my_entry = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                    EC.element_to_be_clickable(
-                        (
-                            By.XPATH,
-                            "//ul[@id='column_top']//span[contains(normalize-space(.), '我的')]",
-                        )
-                    )
-                )
-                driver.execute_script("arguments[0].click();", my_entry)
-                self._step_sleep(driver, "after_click_my_page")
-                if has_session_expired_modal():
-                    relogin_after_session_expired()
-                    if not (driver.current_url or "").startswith(HOME_URL):
-                        driver.get(HOME_URL)
-                        self._log_page_state(driver, "after_relogin_open_home")
-                        self._step_sleep(driver, "after_relogin_open_home")
-                    my_entry = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                        EC.element_to_be_clickable(
-                            (
-                                By.XPATH,
-                                "//ul[@id='column_top']//span[contains(normalize-space(.), '我的')]",
-                            )
-                        )
-                    )
-                    driver.execute_script("arguments[0].click();", my_entry)
-                    self._step_sleep(driver, "after_reclick_my_page")
-                WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                    lambda d: bool(d.find_elements(By.XPATH, "//span[contains(normalize-space(.), '切换用户')]"))
-                    or bool(d.find_elements(By.XPATH, "//*[contains(normalize-space(.), '用电户号')]"))
-                    or (d.current_url or "").startswith(BALANCE_URL)
-                    or has_session_expired_modal()
-                )
-                if has_session_expired_modal():
-                    raise RuntimeError("session expired while opening my page")
-                self._log_page_state(driver, "after_open_my_page")
-
-            open_my_page()
-            self.tencent_captcha.clear_overlay(driver)
-            WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                lambda d: not (d.current_url or "").startswith(LOGIN_URL)
-            )
-            self.tencent_captcha.clear_overlay(driver)
-            current_userid = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                lambda d: read_current_userid()
-            )
-            userid_list = [current_userid] if current_userid else []
-
-            options = open_user_selector()
-            self._step_sleep(driver, "after_user_dropdown_visible")
-            option_count = len(options)
-            self._step_sleep(driver, "after_user_dropdown_text_ready")
-            if option_count <= 1:
-                logging.info("Only one visible account was found on the my page, using current user id.")
-                return userid_list
-
-            for option_index in range(option_count):
-                if option_index > 0:
-                    open_user_selector()
-                    options = get_visible_user_options()
-                if option_index >= len(options):
-                    break
-                driver.execute_script("arguments[0].click();", options[option_index])
-                self._step_sleep(driver, f"after_probe_user_option_{option_index}")
-                probed_userid = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
-                    lambda d: read_current_userid()
-                )
-                if probed_userid and probed_userid not in userid_list:
-                    userid_list.append(probed_userid)
-            if not userid_list:
-                raise RuntimeError("no user ids were parsed from balance page")
-            return userid_list
-        except Exception as e:
-            self._log_page_state(driver, "get_user_ids_failed")
-            raise RuntimeError(f"get user_id list failed: {e}") from e
-
     def _get_electric_balance(self, driver):
+        try:
+            balance = normalize_balance(selected_vue_data(driver)).get("balance")
+            if balance is not None:
+                logging.info("Read electricity balance from Vue state: %s CNY", balance)
+                return balance
+        except Exception as exc:
+            logging.debug("Failed to read balance from Vue state, fallback to DOM: %s", exc)
+
         try:
             try:
                 # 定位是否有"应交金额"标题（确认是后缴费账户）
@@ -1339,6 +795,14 @@ class DataFetcher:
             WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
                 EC.visibility_of_element_located((By.XPATH, "//*[@id='pane-first']//ul[contains(@class,'total')]"))
             )
+            usage_data = normalize_usage(selected_vue_data(driver))
+            if usage_data.get("yearly_usage") is not None:
+                logging.info(
+                    "Read yearly usage data from Vue state: usage=%s, charge=%s",
+                    usage_data.get("yearly_usage"),
+                    usage_data.get("yearly_charge"),
+                )
+                return usage_data.get("yearly_usage"), usage_data.get("yearly_charge")
         except Exception as e:
             logging.error(f"The yearly data get failed : {e}")
             return None, None
@@ -1389,6 +853,17 @@ class DataFetcher:
         try:
             self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-second']")
             self._step_sleep(driver, "after_open_daily_tab_for_tou_breakdown")
+            usage_data = normalize_usage(selected_vue_data(driver))
+            daily_rows = [row for row in usage_data.get("daily", []) if row.get("usage") is not None]
+            if daily_rows:
+                latest = daily_rows[0]
+                logging.info("Read latest daily TOU data from Vue state: %s", latest.get("date"))
+                return (
+                    latest.get("valley_usage"),
+                    latest.get("flat_usage"),
+                    latest.get("peak_usage"),
+                    latest.get("tip_usage"),
+                )
             expand_icon = driver.find_element(
                 By.XPATH,
                 "//div[@class='el-tab-pane dayd']//div[contains(@class,'el-table__body-wrapper')]//table/tbody/tr[1]//div[contains(@class,'el-table__expand-icon')]",
@@ -1424,6 +899,21 @@ class DataFetcher:
             self._click_button(driver, By.XPATH, "//div[@class='el-tabs__nav is-top']/div[@id='tab-second']")
             self._step_sleep(driver, "after_open_daily_tab_for_recent_tou_breakdown")
             if not self._set_daily_retention_days(driver, retention_days=7):
+                return daily_tou_map
+
+            usage_data = normalize_usage(selected_vue_data(driver))
+            for row in usage_data.get("daily", [])[:limit_days]:
+                row_date = row.get("date")
+                if not row_date:
+                    continue
+                daily_tou_map[row_date] = {
+                    "valley_usage": row.get("valley_usage", 0.0) or 0.0,
+                    "flat_usage": row.get("flat_usage", 0.0) or 0.0,
+                    "peak_usage": row.get("peak_usage", 0.0) or 0.0,
+                    "tip_usage": row.get("tip_usage", 0.0) or 0.0,
+                }
+            if daily_tou_map:
+                logging.info("Read %s recent daily TOU rows from Vue state.", len(daily_tou_map))
                 return daily_tou_map
 
             data_rows = WebDriverWait(driver, self.DRIVER_IMPLICITY_WAIT_TIME).until(
@@ -1480,6 +970,14 @@ class DataFetcher:
             return False
 
     def _extract_daily_usage_rows(self, driver):
+        try:
+            usage_data = normalize_usage(selected_vue_data(driver))
+            daily_rows = [row for row in usage_data.get("daily", []) if row.get("date")]
+            if daily_rows:
+                return [row["date"] for row in daily_rows], [str(row.get("usage", 0.0)) for row in daily_rows]
+        except Exception as exc:
+            logging.debug("Failed to read daily rows from Vue state, fallback to DOM: %s", exc)
+
         usage_element = driver.find_element(
             By.XPATH,
             "//div[@class='el-tab-pane dayd']//div[@class='el-table__body-wrapper is-scrolling-none']/table/tbody/tr[1]/td[2]/div",
@@ -1527,6 +1025,15 @@ class DataFetcher:
                     (By.XPATH, "//*[@id='pane-first']//div[contains(@class,'el-table__body-wrapper')]//table/tbody")
                 )
             )
+            usage_data = normalize_usage(selected_vue_data(driver))
+            month_rows = usage_data.get("months", [])
+            if month_rows:
+                logging.info("Read %s monthly usage rows from Vue state.", len(month_rows))
+                return (
+                    [row.get("month") for row in month_rows],
+                    [row.get("usage") for row in month_rows],
+                    [row.get("charge") for row in month_rows],
+                )
             month_element = driver.find_element(
                 By.XPATH,
                 "//*[@id='pane-first']//div[contains(@class,'el-table__body-wrapper')]//table/tbody",
@@ -1535,15 +1042,14 @@ class DataFetcher:
             month_element = [x for x in month_element if x != "MAX"]
             if len(month_element) % 3 != 0:
                 month_element = month_element[:-(len(month_element) % 3)]
-            month_element = np.array(month_element).reshape(-1, 3)
             # 将每月的用电量保存为List
             month = []
             usage = []
             charge = []
-            for i in range(len(month_element)):
-                month.append(month_element[i][0])
-                usage.append(month_element[i][1])
-                charge.append(month_element[i][2])
+            for index in range(0, len(month_element), 3):
+                month.append(month_element[index])
+                usage.append(month_element[index + 1])
+                charge.append(month_element[index + 2])
             return month, usage, charge
         except Exception as e:
             logging.error(f"The month data get failed : {e}")

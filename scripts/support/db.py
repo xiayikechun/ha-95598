@@ -279,12 +279,12 @@ class SqliteDB:
                 return None
             return {
                 "period": month,
-                "usage": self._safe_float(row[0], default=0.0),
-                "charge": self._safe_float(row[1], default=0.0),
-                "valley_usage": self._safe_float(row[2], default=0.0),
-                "flat_usage": self._safe_float(row[3], default=0.0),
-                "peak_usage": self._safe_float(row[4], default=0.0),
-                "tip_usage": self._safe_float(row[5], default=0.0),
+                "usage": round(self._safe_float(row[0], default=0.0), 2),
+                "charge": round(self._safe_float(row[1], default=0.0), 2),
+                "valley_usage": round(self._safe_float(row[2], default=0.0), 2),
+                "flat_usage": round(self._safe_float(row[3], default=0.0), 2),
+                "peak_usage": round(self._safe_float(row[4], default=0.0), 2),
+                "tip_usage": round(self._safe_float(row[5], default=0.0), 2),
             }
         finally:
             cursor.close()
@@ -317,12 +317,12 @@ class SqliteDB:
                 return None
             return {
                 "period": year,
-                "usage": self._safe_float(row[0], default=0.0),
-                "charge": self._safe_float(row[1], default=0.0),
-                "valley_usage": self._safe_float(row[2], default=0.0),
-                "flat_usage": self._safe_float(row[3], default=0.0),
-                "peak_usage": self._safe_float(row[4], default=0.0),
-                "tip_usage": self._safe_float(row[5], default=0.0),
+                "usage": round(self._safe_float(row[0], default=0.0), 2),
+                "charge": round(self._safe_float(row[1], default=0.0), 2),
+                "valley_usage": round(self._safe_float(row[2], default=0.0), 2),
+                "flat_usage": round(self._safe_float(row[3], default=0.0), 2),
+                "peak_usage": round(self._safe_float(row[4], default=0.0), 2),
+                "tip_usage": round(self._safe_float(row[5], default=0.0), 2),
             }
         finally:
             cursor.close()
