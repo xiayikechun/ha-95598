@@ -31,6 +31,7 @@ options:
   republish_interval_minutes: 5
   daily_usage_window_days: 7
   publish_tou_detail_sensors: false
+  tou_price_config: "config/tou_price_config.json"
   notifier: "none"
   tg_bot_token: ""
   tg_chat_id: ""
@@ -59,6 +60,7 @@ schema:
   republish_interval_minutes: int(1,1440)
   daily_usage_window_days: list(7|30)
   publish_tou_detail_sensors: bool
+  tou_price_config: str
   notifier: list(none|telegram)
   tg_bot_token: str?
   tg_chat_id: str?

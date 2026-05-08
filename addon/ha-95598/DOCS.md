@@ -20,6 +20,7 @@
 - `job_times`：每天同步次数。
 - `daily_usage_window_days`：每次同步最近 `7` 或 `30` 天日用电数据。
 - `publish_tou_detail_sensors`：是否额外发布谷、平、峰、尖分时细项实体。
+- `tou_price_config`：电价配置文件路径。默认 `config/tou_price_config.json`。
 
 ### 登录兜底和通知
 

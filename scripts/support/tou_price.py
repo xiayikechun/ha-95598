@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ class TimeOfUsePriceResolver:
         self._config_cache: Optional[dict[str, Any]] = None
 
     def _resolve_config_path(self, config_path: Optional[str]) -> Path:
+        config_path = config_path or os.getenv("TOU_PRICE_CONFIG")
         if config_path:
             path = Path(config_path)
             if path.is_absolute():

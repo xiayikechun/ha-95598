@@ -79,3 +79,28 @@ def test_resolve_tou_price_returns_none_when_no_version_matches(tmp_path) -> Non
     resolver = TimeOfUsePriceResolver(str(config_path))
     assert resolver.get_selection_for_date("2026-01-01") is None
     assert resolver.calculate_daily_charge("2026-01-01", 1, 1, 1, 1, month_usage_before=0) is None
+
+
+def test_resolve_tou_price_uses_env_config_path(tmp_path, monkeypatch) -> None:
+    config_path = tmp_path / "custom_tou_price.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "versions": [
+                    {
+                        "version": "custom_env",
+                        "validfrom": "2026-01-01",
+                        "validuntil": "2026-12-31",
+                        "season_rules": [{"name": "all", "months": list(range(1, 13)), "tiers": []}],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TOU_PRICE_CONFIG", str(config_path))
+
+    resolver = TimeOfUsePriceResolver()
+
+    assert resolver.config_path == config_path
+    assert resolver.get_selection_for_date("2026-05-01").version == "custom_env"

@@ -141,6 +141,7 @@ Home Assistant OS / Supervised 用户可以使用 add-on 方式安装，详细�
 > 仓库内默认配置是湖南居民阶梯电价示例，另保留一份示例副本：[config/tou_price_config.example.json](config/tou_price_config.example.json)。
 > 湖南配置按阶梯电价处理，未包含分时价；如果你的地区执行分时电价，需要自行补充谷、平、峰、尖价格。
 > 使用前请按当地电价、阶梯规则和分时规则调整，否则“最新日电费”“本月电费”等估算值可能不准确。
+> 需要使用自定义配置时，可以设置 `TOU_PRICE_CONFIG=config/tou_price_config.local.json`。
 
 ## Home Assistant
 
